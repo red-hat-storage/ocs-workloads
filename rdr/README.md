@@ -1,3 +1,16 @@
+## Prerequisites
+
+#### CNV (VM) workloads: `vm-secret-1`
+
+Every VM under `rdr/cnv-workload/` references `accessCredentials.sshPublicKey.source.secret.secretName: vm-secret-1`,
+but this repo does not define that Secret. It must exist in the workload namespace **before** deploying any CNV workload,
+otherwise the VM will fail to start. The Secret must hold an SSH **public** key under the key `key`:
+
+```
+oc create secret generic vm-secret-1 --from-file=key=$HOME/.ssh/id_rsa.pub -n <workload-namespace>
+```
+
+
 ## Container Images Used by RDR Workloads
 
 All images are pinned by digest in the `kustomization.yaml` `images:` blocks (the tag
