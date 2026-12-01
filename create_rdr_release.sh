@@ -41,6 +41,8 @@ OPTIONS:
     -p, --push                  Push changes to remote repository
     -d, --dry-run              Show what would be changed without making changes
     -c, --check                Run preflight checks only (verify prerequisites)
+    -r, --rollback             Undo a release: delete the local release branch and,
+                               after confirmation, the remote one (use with -d to preview)
     -h, --help                 Show this help message
 
 EXAMPLES:
@@ -48,6 +50,8 @@ EXAMPLES:
     $0 --branch release-4.17 --push
     $0 -b release-4.17 -d
     $0 -b release-4.17 -c
+    $0 -b release-4.17 --rollback
+    $0 -b release-4.17 --rollback -d
 
 DESCRIPTION:
     This script will:
@@ -66,6 +70,7 @@ BRANCH_NAME=""
 PUSH_TO_REMOTE=false
 DRY_RUN=false
 PREFLIGHT=false
+ROLLBACK=false
 
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -83,6 +88,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         -c|--check)
             PREFLIGHT=true
+            shift
+            ;;
+        -r|--rollback)
+            ROLLBACK=true
             shift
             ;;
         -h|--help)
@@ -134,6 +143,103 @@ fi
 if [[ ! -d "rdr" ]]; then
     print_error "rdr/ directory not found! Please run this script from the repository root."
     exit 1
+fi
+
+# Undo a release: delete the release branch (local and, if confirmed, remote).
+# 'master'/'main' is never modified by the release script, so deleting the
+# branch fully restores the pre-release state of the repository.
+run_rollback() {
+    local branch=$1
+    local dry_run=$2
+    local base=""
+    local b
+    for b in master main; do
+        if git rev-parse --verify "$b" &>/dev/null; then
+            base="$b"
+            break
+        fi
+    done
+
+    local local_exists=0 remote_exists=0
+    if git rev-parse --verify "$branch" &>/dev/null; then
+        local_exists=1
+    fi
+    local remote_heads
+    if remote_heads=$(git ls-remote --heads origin "$branch" 2>/dev/null); then
+        if echo "$remote_heads" | grep -q "refs/heads/${branch}$"; then
+            remote_exists=1
+        fi
+    else
+        print_warning "Cannot reach remote 'origin'; remote branch state is unknown."
+    fi
+
+    if [[ "$local_exists" -eq 0 && "$remote_exists" -eq 0 ]]; then
+        print_info "Branch '$branch' does not exist locally or on remote. Nothing to roll back."
+        return 0
+    fi
+
+    print_info "Rollback plan for '$branch':"
+    [[ "$local_exists" -eq 1 ]] && echo "  - Delete local branch '$branch' (switching to '${base:-?}' first if needed)"
+    [[ "$remote_exists" -eq 1 ]] && echo "  - Delete remote branch 'origin/$branch' (asks separately)"
+    echo ""
+
+    if [[ "$dry_run" == "true" ]]; then
+        print_warning "DRY RUN - nothing was changed"
+        return 0
+    fi
+
+    read -p "Proceed with rollback? (y/n): " -n 1 -r
+    echo ""
+    if [[ ! $REPLY =~ ^[Yy]$ ]]; then
+        print_info "Aborted by user."
+        return 0
+    fi
+
+    if [[ "$local_exists" -eq 1 ]]; then
+        if [[ "$(git rev-parse --abbrev-ref HEAD)" == "$branch" ]]; then
+            if [[ -z "$base" ]]; then
+                print_error "Cannot find 'master' or 'main' to switch to. Check out another branch and retry."
+                return 1
+            fi
+            if [[ -n $(git status -s) ]]; then
+                print_warning "Uncommitted changes on '$branch' will be discarded:"
+                git status -s
+                read -p "Discard them and continue? (y/n): " -n 1 -r
+                echo ""
+                if [[ ! $REPLY =~ ^[Yy]$ ]]; then
+                    print_info "Aborted by user."
+                    return 0
+                fi
+                git checkout -f "$base"
+            else
+                git checkout "$base"
+            fi
+        fi
+        git branch -D "$branch"
+        print_success "Deleted local branch: $branch"
+    fi
+
+    if [[ "$remote_exists" -eq 1 ]]; then
+        print_warning "Deleting the remote branch breaks any ArgoCD ApplicationSet or ACM"
+        print_warning "Subscription that already points at '$branch' (targetRevision / git-branch)."
+        read -p "Delete remote branch 'origin/$branch'? (y/n): " -n 1 -r
+        echo ""
+        if [[ $REPLY =~ ^[Yy]$ ]]; then
+            git push origin --delete "$branch"
+            print_success "Deleted remote branch: origin/$branch"
+        else
+            print_info "Remote branch kept."
+        fi
+    fi
+
+    echo ""
+    print_info "Container image tags are NOT affected by this command."
+    print_info "To undo those, run: ./tag_images.sh -t $branch --rollback"
+}
+
+if [[ "$ROLLBACK" == "true" ]]; then
+    run_rollback "$BRANCH_NAME" "$DRY_RUN"
+    exit $?
 fi
 
 print_info "Starting RDR release process for branch: $BRANCH_NAME"
@@ -661,6 +767,7 @@ echo ""
 
 if [[ ! $REPLY =~ ^[Yy]$ ]]; then
     print_warning "Changes not committed. You can review and commit manually."
+    print_info "To abandon this release instead, run: $0 -b $BRANCH_NAME --rollback"
     exit 0
 fi
 
