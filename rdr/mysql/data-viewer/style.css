@@ -1,0 +1,66 @@
+/* Self-contained styling: no CDN dependencies, so the viewer also works on
+   disconnected / air-gapped clusters. */
+* { box-sizing: border-box; }
+
+body {
+    margin: 0;
+    background: #f3f4f6;
+    color: #111827;
+    font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    font-size: 14px;
+}
+
+.container { max-width: 1400px; margin: 0 auto; padding: 24px 16px; }
+.title { text-align: center; margin: 0 0 16px; }
+.summary { text-align: center; margin: 0 0 16px; }
+.ok { color: #15803d; font-weight: 600; }
+.bad { color: #b91c1c; font-weight: 600; }
+
+.nav { display: flex; justify-content: center; gap: 8px; margin: 16px 0; }
+.toolbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.toolbar label { margin-right: 6px; font-weight: 600; }
+.toolbar select { padding: 6px 8px; border: 1px solid #d1d5db; border-radius: 6px; }
+
+.btn {
+    display: inline-block;
+    padding: 8px 16px;
+    background: #2563eb;
+    color: #fff;
+    border: 0;
+    border-radius: 6px;
+    text-decoration: none;
+    font-weight: 600;
+    cursor: pointer;
+}
+.btn:hover { background: #1d4ed8; }
+.btn-secondary { background: #4b5563; }
+.btn-secondary:hover { background: #374151; }
+
+.status { min-height: 20px; margin-bottom: 8px; }
+.status.error { color: #b91c1c; font-weight: 600; }
+
+.table-wrap { overflow-x: auto; background: #fff; border-radius: 8px; box-shadow: 0 1px 3px rgba(0, 0, 0, .15); }
+table { width: 100%; border-collapse: collapse; }
+th, td { padding: 8px 12px; text-align: left; border-bottom: 1px solid #e5e7eb; vertical-align: top; }
+th { background: #4f46e5; color: #fff; white-space: nowrap; }
+tbody tr:hover { background: #f9fafb; }
+td { white-space: nowrap; }
+/* Long values (checksum, data, host...) are truncated; full text is in the title tooltip. */
+td.long { max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+
+.pagination { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.page-link {
+    padding: 6px 12px;
+    background: #4c51bf;
+    color: #fff;
+    border: 0;
+    border-radius: 6px;
+    cursor: pointer;
+}
+.page-link:hover { background: #434190; }
+.page-link.active { background: #2b2d72; }
+
+.filter { margin-bottom: 8px; padding: 8px 12px; background: #eef2ff; border: 1px solid #c7d2fe; border-radius: 6px; }
+.filter a { margin-left: 8px; font-weight: 600; }
+td a { color: #2563eb; text-decoration: none; }
+td a:hover { text-decoration: underline; }
