@@ -36,8 +36,10 @@ items:
     postCommit: {}
     resources: {}
     source:
+      contextDir: rdr/mysql/data-viewer
       git:
-        uri: https://github.com/prsurve/data-viewer.git
+        uri: https://github.com/red-hat-storage/ocs-workloads.git
+        ref: master
       type: Git
     strategy:
       sourceStrategy:
@@ -47,11 +49,9 @@ items:
           namespace: openshift
       type: Source
     triggers:
-    - github:
-        secret: XxYL87AZIAckGXicUzQ1
+    - github: {}
       type: GitHub
-    - generic:
-        secret: 2AWacAMAwVLw9ZfXTdsZ
+    - generic: {}
       type: Generic
     - type: ConfigChange
     - imageChange: {}
@@ -93,13 +93,21 @@ items:
             protocol: TCP
           - containerPort: 8443
             protocol: TCP
-          resources: {}
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+          readinessProbe:
+            httpGet:
+              path: /index.php
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 10
           env:
-            - name: DB_PASS
-              valueFrom:
-                secretKeyRef:
-                  name: mysqlsecret
-                  key: mysqldbpass
+            - name: DV_DB_HOST
+              value: mysql
   status: {}
 - apiVersion: v1
   kind: Service

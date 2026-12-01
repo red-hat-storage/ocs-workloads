@@ -413,9 +413,10 @@ update_file() {
         has_target_revision=1
     fi
 
-    # Check for git-branch: master or github-branch: master
+    # Check for git-branch: master or github-branch: master, or a BuildConfig
+    # git source "ref: master" (data-viewer builds its source from this repo)
     local has_git_branch=0
-    if grep -q -E "git-branch: master|github-branch: master" "$file" 2>/dev/null; then
+    if grep -q -E "git-branch: master|github-branch: master|^[[:space:]]*ref: master$" "$file" 2>/dev/null; then
         has_git_branch=1
     fi
 
@@ -474,7 +475,7 @@ update_file() {
         # Show git-branch changes
         if [[ "$has_git_branch" -eq 1 ]]; then
             echo "  Git Branch:"
-            grep -E "git-branch: master|github-branch: master" "$file" | while read -r line; do
+            grep -E "git-branch: master|github-branch: master|^[[:space:]]*ref: master$" "$file" | while read -r line; do
                 echo "    OLD: $line"
                 echo "    NEW: ${line/master/${branch}}"
             done
@@ -525,7 +526,7 @@ update_file() {
             [[ "$has_kustomize_images" -eq 1 ]] && sed -i '' "/quay.io\/prometheus/!s/:latest/:${branch}/g" "$file"
             [[ "$has_newtag" -eq 1 ]] && sed -i '' "s/newTag: latest/newTag: ${branch}/g" "$file"
             [[ "$has_target_revision" -eq 1 ]] && sed -i '' "s/targetRevision: master/targetRevision: ${branch}/g" "$file"
-            [[ "$has_git_branch" -eq 1 ]] && sed -i '' "s/\(git-branch: \)master/\1${branch}/g; s/\(github-branch: \)master/\1${branch}/g" "$file"
+            [[ "$has_git_branch" -eq 1 ]] && sed -i '' "s/\(git-branch: \)master/\1${branch}/g; s/\(github-branch: \)master/\1${branch}/g; s/^\([[:space:]]*ref: \)master$/\1${branch}/" "$file"
             [[ "$has_github_url" -eq 1 ]] && sed -i '' "s|raw.githubusercontent.com/red-hat-storage/ocs-workloads/master|raw.githubusercontent.com/red-hat-storage/ocs-workloads/${branch}|g" "$file"
             # Do NOT rewrite digest-pinned VM URLs (@sha256:...) — the digest is immutable.
             [[ "$has_vm_images" -eq 1 ]] && sed -i '' "/@sha256:/!s|\(url:.*docker://[^:]*\):[^'\"[:space:]]*|\1:${branch}|g" "$file"
@@ -535,7 +536,7 @@ update_file() {
             [[ "$has_kustomize_images" -eq 1 ]] && sed -i "/quay.io\/prometheus/!s/:latest/:${branch}/g" "$file"
             [[ "$has_newtag" -eq 1 ]] && sed -i "s/newTag: latest/newTag: ${branch}/g" "$file"
             [[ "$has_target_revision" -eq 1 ]] && sed -i "s/targetRevision: master/targetRevision: ${branch}/g" "$file"
-            [[ "$has_git_branch" -eq 1 ]] && sed -i "s/\(git-branch: \)master/\1${branch}/g; s/\(github-branch: \)master/\1${branch}/g" "$file"
+            [[ "$has_git_branch" -eq 1 ]] && sed -i "s/\(git-branch: \)master/\1${branch}/g; s/\(github-branch: \)master/\1${branch}/g; s/^\([[:space:]]*ref: \)master$/\1${branch}/" "$file"
             [[ "$has_github_url" -eq 1 ]] && sed -i "s|raw.githubusercontent.com/red-hat-storage/ocs-workloads/master|raw.githubusercontent.com/red-hat-storage/ocs-workloads/${branch}|g" "$file"
             # Do NOT rewrite digest-pinned VM URLs (@sha256:...) — the digest is immutable.
             [[ "$has_vm_images" -eq 1 ]] && sed -i "/@sha256:/!s|\(url:.*docker://[^:]*\):[^'\"[:space:]]*|\1:${branch}|g" "$file"
