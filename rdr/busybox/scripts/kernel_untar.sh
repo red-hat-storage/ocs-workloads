@@ -1,12 +1,13 @@
+#!/bin/sh
 KERNEL_TAR_URL="https://cdn.kernel.org/pub/linux/kernel/v4.x/linux-4.14.280.tar.gz"
 KERNEL_VERSION=`echo $KERNEL_TAR_URL | cut -d '/' -f8 | sed 's/.tar.gz$//'`
 MOUNT=/mnt/test/
 MASTER_COPY=$KERNEL_VERSION".tar.gz"
 KERNEL_DIRECTORY=$KERNEL_VERSION
 MASTER_CHECKSUM_FILE="$MOUNT/kernel_hash"
-# Allow only upto 90% full disk space
+# Allow only upto 45% full disk space
 DISK_SPACE_FULL_THRESHOLD=45
-# During make free space, don't delete below 50% usage
+# During make free space, don't delete below 20% usage
 FREE_SPACE_THRESHOLD=20
 # SIGNALLING THROUGH FILES
 PAUSE_FILE="IO_PAUSE"
@@ -20,7 +21,7 @@ get_disk_usage()
 
 
 # Auto cleanup of directories in case if we don't enough space
-# We will bring down the space usage to 50% and stop deletion
+# We will bring down the space usage to 20% and stop deletion
 # so that if failover occurs at the point after deletion but before
 # beginning directory creation we will still have some data
 make_free_space()

@@ -31,10 +31,13 @@ log "Hostname: $hostname"
 if [ -f "$HASHFILE" ]; then
     log "Verifying existing data"
     if md5sum -c "$HASHFILE" >>"$LOGFILE" 2>&1; then
-        log "Integrity check PASSED"
+        result="Integrity check PASSED"
     else
-        log "Integrity check FAILED"
+        result="Integrity check FAILED"
     fi
+    log "$result"
+    # Also surface the result on the VM serial console log
+    { echo "$result" > /dev/console; } 2>/dev/null || true
 else
     log "No checksum file found, starting fresh"
 fi

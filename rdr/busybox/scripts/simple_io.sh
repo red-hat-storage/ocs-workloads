@@ -68,9 +68,10 @@ while true; do
     wait "$SLEEP_PID"
     SLEEP_PID=
 
-    # Perform random integrity check
+    # Perform random integrity check (last 100 entries only, so the cost does
+    # not grow with the hashfile; the full check is simple_io_integrity_check.sh)
     if [ $((RANDOM % 2)) -eq 1 ]; then
-        if md5sum -c --quiet "$HASHFILE"; then
+        if tail -n 100 "$HASHFILE" | md5sum -c --quiet -; then
             log INFO "Integrity check passed"
         else
             log WARN "Integrity check found problems (see md5sum output)"

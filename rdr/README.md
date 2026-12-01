@@ -1,3 +1,67 @@
+## Prerequisites
+
+#### CNV (VM) workloads: `vm-secret-1`
+
+Every VM under `rdr/cnv-workload/` references `accessCredentials.sshPublicKey.source.secret.secretName: vm-secret-1`,
+but this repo does not define that Secret. It must exist in the workload namespace **before** deploying any CNV workload,
+otherwise the VM will fail to start. The Secret must hold an SSH **public** key under the key `key`:
+
+```
+oc create secret generic vm-secret-1 --from-file=key=$HOME/.ssh/id_rsa.pub -n <workload-namespace>
+```
+
+Do not commit a real key to this repo.
+
+## Repository layout
+
+```
+rdr/
+├── busybox/
+│   ├── base/                         # shared Deployments / StatefulSets (kustomize bases)
+│   ├── {rbd,cephfs}/
+│   │   ├── workloads/{deployments,statefulsets}/app-busybox-N/   # kustomize roots (what the Applications deploy)
+│   │   ├── appset/{deployments,statefulsets}/                    # ApplicationSet + Placement
+│   │   ├── subscription_with_placement/{deployments,statefulsets}/app-busybox-N/subscriptions/
+│   │   ├── subscription_with_placementrule/app-busybox-N/subscriptions/
+│   │   └── custom_sc_resources/app-busybox-1/
+│   ├── mix-workload/{workloads,appset,subscription_with_placement}/
+│   └── scripts/                      # IO / integrity scripts baked into the workload image
+├── cnv-workload/{vm-pvc,vm-dv,vm-dvt}/
+│   ├── vm-resources/vm-workload-N/   # VM manifests (vm-pvc also has vm-custom-sc-resources/)
+│   ├── appset/{vm-appset-1,vm-appset-push-1,vm-appset-pull-1}/
+│   └── subscription/vm-sub-1/ (vm-pvc also vm-subscription-1/)
+├── mysql/{rbd,cephfs}/{workloads/app-mysql-N,appset}/   # base in mysql/base/
+├── mongodb/app-mongodb-1/resources/deployment/          # RBD
+├── mongodb-cephfs/app-mongodb-1/resources/deployment/   # CephFS
+├── file-browser/{rbd,cephfs}/workloads/app-filebrowser-1/   # base in file-browser/base/
+└── container_image/{busybox,cnv}/    # Dockerfiles for the workload images
+```
+
+## Coverage
+
+`x` = manifests exist in this repo, `-` = not provided. "AppSet push" is the regular
+ApplicationSet (Argo CD pushes to the managed cluster); "AppSet pull" is the `vm-appset-pull-1` AppSet (same definition as push; no OCM pull-model annotations).
+Only the CNV workloads have a dedicated pull AppSet.
+
+| Workload | Storage | AppSet push | AppSet pull | Subscription |
+|----------|---------|:-----------:|:-----------:|:------------:|
+| busybox Deployments (`app-busybox-1..6`) | RBD | x (1-6) | - | x (Placement 1-6, PlacementRule 1-6) |
+| busybox Deployments (`app-busybox-1..4`) | CephFS | x (1-4) | - | x (Placement 1-4, PlacementRule 1-4) |
+| busybox StatefulSet (`app-busybox-1`) | RBD | x | - | x (Placement) |
+| busybox StatefulSet (`app-busybox-1`) | CephFS | x | - | x (Placement) |
+| busybox mix-workload (RBD + CephFS PVCs) | RBD + CephFS | x | - | x (Placement) |
+| mysql (`app-mysql-1..3`) | RBD | x | - | - |
+| mysql (`app-mysql-1..3`) | CephFS | x | - | - |
+| mongodb (`app-mongodb-1`) | RBD | - | - | - |
+| mongodb-cephfs (`app-mongodb-1`) | CephFS | - | - | - |
+| file-browser (`app-filebrowser-1`) | RBD | - | - | - |
+| file-browser (`app-filebrowser-1`) | CephFS | - | - | - |
+| cnv vm-pvc / vm-dv / vm-dvt | RBD (virtualization SC) | x (`vm-appset-1`, `vm-appset-push-1`) | x (`vm-appset-pull-1`) | x |
+
+mongodb, mongodb-cephfs and file-browser only provide the kustomize workload roots; they have no
+AppSet or Subscription wrappers in this repo.
+
+
 ## Container Images Used by RDR Workloads
 
 All images are pinned by digest in the `kustomization.yaml` `images:` blocks (the tag
