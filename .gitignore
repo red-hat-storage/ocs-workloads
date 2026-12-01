@@ -16,3 +16,4 @@ dist
 .coverage
 _build/*
 bugzilla.cfg
+.release-backups/

@@ -399,6 +399,34 @@ The script provides colored output:
 3. **Dry Run Mode**: Preview changes before applying them
 4. **Commit Confirmation**: Asks before committing changes
 5. **Change Review**: Shows git diff before committing
+6. **Rollback**: `--rollback` on both scripts (see below)
+
+## Rolling Back a Release
+
+Each part of a release has its own rollback. Both commands support `-d` to preview.
+
+| What | Command | Effect |
+|---|---|---|
+| Release branch (local + remote) | `./create_rdr_release.sh -b release-4.17 --rollback` | Switches to `master`/`main` if needed, deletes the local branch, then asks separately before deleting `origin/release-4.17` |
+| Quay image tags | `./tag_images.sh -t release-4.17 --rollback` | Restores each `:release-4.17` to the digest it had before, or removes it if it did not exist |
+
+Recommended order: roll back the branch first (nothing should point at it), then the image tags.
+
+**How image rollback works**
+- Before overwriting a tag, `tag_images.sh` records its current digest in `.release-backups/release-4.17.txt` (git-ignored, local to the machine that ran the script).
+- Re-running the script never overwrites an existing entry, so the backup always holds the state from before the first attempt.
+- If the current state of a tag cannot be read (auth/network error), that image is skipped rather than overwritten un-backed-up.
+- Restoring works only while Quay still holds the old manifest (time-machine / garbage-collection policy). Otherwise use the tag history in the Quay UI.
+- Tags that did not exist before are removed through the Quay API when `QUAY_API_TOKEN` is set (OAuth token with `repo:write`); otherwise they are listed for manual removal. `skopeo delete` is deliberately not used because it deletes by manifest digest and could remove the source tags sharing that manifest.
+- Requires `skopeo`. With `-m docker|podman` the backup is still taken if `skopeo` is installed.
+
+**Undoing a rollback**
+- Branch: after deleting, `create_rdr_release.sh --rollback` prints (and saves to `.release-backups/release-4.17.branch`) the exact commands to restore it, e.g. `git branch release-4.17 <sha>` and `git push origin <sha>:refs/heads/release-4.17`. Re-running `./create_rdr_release.sh -b release-4.17 --push` also works if `master` has not changed.
+- Images: the backup is kept as `.release-backups/release-4.17.txt.rolled-back`. Re-run `./tag_images.sh -t release-4.17` to re-create the tags from the digests pinned in `rdr/` on `master`.
+
+**Rollback caveats**
+- Deleting the remote branch breaks any ArgoCD ApplicationSet or ACM Subscription already pointing at it.
+- `master`/`main` is never modified by the release scripts, so deleting the branch fully restores the repository.
 
 ## Troubleshooting
 

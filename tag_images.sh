@@ -42,6 +42,9 @@ OPTIONS:
     -a, --authfile FILE        Path to authentication file for skopeo (optional)
     --insecure-policy          Skip signature verification (for skopeo)
     -d, --dry-run              Show what would be done without making changes
+    -r, --rollback             Undo a previous run for this tag: restore each :TAG to the
+                               digest it had before (or remove it if it did not exist).
+                               Uses the backup in .release-backups/TAG.txt
     -h, --help                 Show this help message
 
 EXAMPLES:
@@ -50,6 +53,18 @@ EXAMPLES:
     $0 -t release-4.17 -a ~/.docker/config.json
     $0 -t release-4.17 --insecure-policy
     $0 -t release-4.17 -d
+    $0 -t release-4.17 --rollback
+    $0 -t release-4.17 --rollback -d
+
+ROLLBACK:
+    Before overwriting any :TAG, the script records its current digest in
+    .release-backups/TAG.txt (not committed; the first run's state is kept).
+    --rollback re-points each tag at the recorded digest and keeps the backup as
+    .release-backups/TAG.txt.rolled-back. Tags that did not
+    exist before are removed through the Quay API when QUAY_API_TOKEN is set
+    (OAuth token with repo:write); otherwise they are listed for manual removal.
+    A previous digest can only be restored while Quay still holds that manifest
+    (see the repository's time-machine / garbage-collection policy).
 
 DESCRIPTION:
     This script tags all container images used by the rdr/ workloads for a
@@ -100,6 +115,7 @@ METHOD="skopeo"
 AUTHFILE=""
 INSECURE_POLICY=false
 DRY_RUN=false
+ROLLBACK=false
 
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -121,6 +137,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         -d|--dry-run)
             DRY_RUN=true
+            shift
+            ;;
+        -r|--rollback)
+            ROLLBACK=true
             shift
             ;;
         -h|--help)
@@ -185,6 +205,129 @@ if [[ -n "$AUTHFILE" ]]; then
         print_info "Ignoring --authfile option"
         AUTHFILE=""
     fi
+fi
+
+# Rollback support: previous state of each :TAG is recorded before it is overwritten.
+BACKUP_DIR=".release-backups"
+BACKUP_FILE="${BACKUP_DIR}/${RELEASE_TAG}.txt"
+
+SKOPEO_GLOBAL=""
+[[ "$INSECURE_POLICY" == "true" ]] && SKOPEO_GLOBAL="--insecure-policy"
+SKOPEO_AUTH=""
+[[ -n "$AUTHFILE" ]] && SKOPEO_AUTH="--authfile $AUTHFILE"
+
+# Record the digest currently behind image:RELEASE_TAG ("NONE" if the tag does not
+# exist). An entry from an earlier run is never overwritten, so the backup always
+# holds the state from before the first release attempt. Returns 1 if the current
+# state cannot be determined (the caller then skips the image to stay recoverable).
+record_previous_tag() {
+    local image=$1
+    command -v skopeo &>/dev/null || return 0
+    mkdir -p "$BACKUP_DIR"
+    if grep -q "^${image}|" "$BACKUP_FILE" 2>/dev/null; then
+        return 0
+    fi
+    local out digest
+    if out=$(skopeo $SKOPEO_GLOBAL inspect $SKOPEO_AUTH --format '{{.Digest}}' "docker://${image}:${RELEASE_TAG}" 2>&1); then
+        digest=$(echo "$out" | grep -o 'sha256:[0-9a-f]\{64\}' | head -1)
+        if [[ -z "$digest" ]]; then
+            print_error "Could not parse current digest of ${image}:${RELEASE_TAG}: $out"
+            return 1
+        fi
+        print_warning "Tag ${image}:${RELEASE_TAG} already exists (${digest}); it will be overwritten. Previous digest saved for rollback."
+        echo "${image}|${digest}" >> "$BACKUP_FILE"
+    elif echo "$out" | grep -qiE "manifest unknown|not found|name unknown"; then
+        echo "${image}|NONE" >> "$BACKUP_FILE"
+    else
+        print_error "Cannot read current state of ${image}:${RELEASE_TAG}: $out"
+        return 1
+    fi
+}
+
+run_rollback() {
+    if [[ ! -f "$BACKUP_FILE" ]]; then
+        print_error "No backup found at $BACKUP_FILE - nothing to roll back."
+        print_info "Backups are created by tag_images.sh on this machine, from the repository root."
+        print_info "Manual alternative: restore the tag from the Quay UI tag history."
+        exit 1
+    fi
+    if ! command -v skopeo &>/dev/null; then
+        print_error "skopeo is required for rollback"
+        exit 1
+    fi
+
+    print_info "Rollback plan for tag :${RELEASE_TAG} (from $BACKUP_FILE):"
+    while IFS='|' read -r img prev; do
+        [[ -z "$img" ]] && continue
+        if [[ "$prev" == "NONE" ]]; then
+            echo "  - ${img}:${RELEASE_TAG}  → remove (did not exist before)"
+        else
+            echo "  - ${img}:${RELEASE_TAG}  → restore to @${prev}"
+        fi
+    done < "$BACKUP_FILE"
+    echo ""
+
+    if [[ "$DRY_RUN" == "true" ]]; then
+        print_warning "DRY RUN - nothing was changed"
+        exit 0
+    fi
+
+    read -p "Proceed with rollback? (y/n): " -n 1 -r
+    echo ""
+    if [[ ! $REPLY =~ ^[Yy]$ ]]; then
+        print_info "Aborted by user."
+        exit 0
+    fi
+
+    local failed=0 manual=0
+    while IFS='|' read -r img prev; do
+        [[ -z "$img" ]] && continue
+        if [[ "$prev" == "NONE" ]]; then
+            if [[ -n "${QUAY_API_TOKEN:-}" && "$img" == quay.io/* ]]; then
+                if curl -sf -X DELETE -H "Authorization: Bearer ${QUAY_API_TOKEN}" \
+                    "https://quay.io/api/v1/repository/${img#quay.io/}/tag/${RELEASE_TAG}" </dev/null; then
+                    print_success "Removed tag: ${img}:${RELEASE_TAG}"
+                else
+                    print_error "Failed to remove tag: ${img}:${RELEASE_TAG}"
+                    failed=$((failed + 1))
+                fi
+            else
+                # 'skopeo delete' removes by manifest digest and could also delete
+                # the source tags that share it, so tags are removed via Quay API/UI.
+                print_warning "Remove manually (Quay UI, or set QUAY_API_TOKEN): ${img}:${RELEASE_TAG}"
+                manual=$((manual + 1))
+            fi
+        else
+            if skopeo $SKOPEO_GLOBAL copy --all $SKOPEO_AUTH \
+                "docker://${img}@${prev}" "docker://${img}:${RELEASE_TAG}" </dev/null; then
+                print_success "Restored ${img}:${RELEASE_TAG} → ${prev}"
+            else
+                print_error "Failed to restore ${img}:${RELEASE_TAG} (manifest may have been garbage-collected; try the Quay UI tag history)"
+                failed=$((failed + 1))
+            fi
+        fi
+    done < "$BACKUP_FILE"
+
+    echo ""
+    if [[ $failed -gt 0 ]]; then
+        print_error "$failed image(s) failed to roll back. Backup kept at $BACKUP_FILE"
+        exit 1
+    fi
+    if [[ $manual -gt 0 ]]; then
+        print_warning "$manual tag(s) need manual removal. Backup kept at $BACKUP_FILE"
+        exit 0
+    fi
+    # Keep the backup so the rollback itself can be undone (re-run tag_images.sh
+    # to re-create the release tags from the pinned digests in rdr/).
+    mv -f "$BACKUP_FILE" "${BACKUP_FILE}.rolled-back"
+    print_success "Rollback complete"
+    print_info "Previous backup kept as ${BACKUP_FILE}.rolled-back"
+    print_info "To redo the release tags, run: ./tag_images.sh -t $RELEASE_TAG"
+    exit 0
+}
+
+if [[ "$ROLLBACK" == "true" ]]; then
+    run_rollback
 fi
 
 print_info "RDR Container Image Tagging Script"
@@ -309,6 +452,17 @@ for ((i=0; i<${#image_names[@]}; i++)); do
         success_count=$((success_count + 1))
         tagged_report+=("${image}${src_ref}|${image}:${RELEASE_TAG}|DRY-RUN")
     else
+        if ! command -v skopeo &>/dev/null; then
+            [[ -z "${warned_no_backup:-}" ]] && print_warning "skopeo not found: previous tag state will NOT be backed up, rollback unavailable"
+            warned_no_backup=1
+        elif ! record_previous_tag "$image"; then
+            print_error "Skipping ${image}: could not back up current ${RELEASE_TAG} state"
+            failed_images+=("$image")
+            failed_count=$((failed_count + 1))
+            not_tagged_report+=("${image}${src_ref}|${image}:${RELEASE_TAG}|FAILED")
+            echo ""
+            continue
+        fi
         case "$METHOD" in
             skopeo)
                 # Use --all flag to explicitly preserve multi-arch manifests
@@ -405,6 +559,8 @@ else
     print_info "Next steps:"
     echo "  1. Verify images: ./verify_images.sh -t $RELEASE_TAG"
     echo "  2. Create release: ./create_rdr_release.sh -b $RELEASE_TAG"
+    echo ""
+    print_info "To undo: ./tag_images.sh -t $RELEASE_TAG --rollback"
 fi
 
 echo ""
