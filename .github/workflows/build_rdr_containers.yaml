@@ -1,0 +1,119 @@
+name: Build and Push RDR Container Images
+
+on:
+  pull_request:
+    paths:
+      - 'rdr/container_image/**'
+      - '.github/workflows/build_rdr_containers.yaml'
+    types:
+      - opened
+      - reopened
+      - synchronize
+      - labeled
+      - closed
+  push:
+    branches:
+      - master
+      - main
+    paths:
+      - 'rdr/container_image/**'
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+env:
+  REGISTRY_USER: ${{ secrets.QUAY_USER }}
+  IMAGE_REGISTRY: quay.io/ocsci
+  REGISTRY_PASSWORD: ${{ secrets.QUAY_SECRET }}
+  BUILD_LABEL_IMAGE: "build-image"
+  BUILD_LABEL_CONTAINERS: "build-containers"
+  BUILD_LABEL_SHORT: "build"
+
+jobs:
+  build_rdr_containers:
+    if: >-
+      github.event_name == 'push' ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' && github.event.action == 'closed' && github.event.pull_request.merged == true) ||
+      (github.event_name == 'pull_request' && github.event.action != 'closed' && (
+        contains(github.event.pull_request.labels.*.name, 'build-image') ||
+        contains(github.event.pull_request.labels.*.name, 'build-containers') ||
+        contains(github.event.pull_request.labels.*.name, 'build')
+      ))
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: mysql
+            image: mysql_data_write
+            context: ./rdr/container_image/mysql
+            containerfile: ./rdr/container_image/mysql/Dockerfile
+          - name: mongodb
+            image: mongodb_data_write
+            context: ./rdr/container_image/mongodb
+            containerfile: ./rdr/container_image/mongodb/Dockerfile
+          - name: filebrowser
+            image: filebrowser_data_write
+            context: ./rdr/container_image/filebrowser
+            containerfile: ./rdr/container_image/filebrowser/Dockerfile
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Generate Versioned Tags (Strictly No 'latest')
+        id: generate-tags
+        run: |
+          COMMIT_SHA="${{ github.event.pull_request.head.sha || github.sha }}"
+          SHORT_SHA=$(echo "${COMMIT_SHA}" | cut -c1-7)
+          BUILD_DATE=$(date -u +'%Y%m%d')
+
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            if [ "${{ github.event.action }}" = "closed" ] && [ "${{ github.event.pull_request.merged }}" = "true" ]; then
+              CLEAN_REF=$(echo "${{ github.base_ref }}" | tr '/' '-')
+              TAGS="${CLEAN_REF}-${SHORT_SHA} sha-${SHORT_SHA} ${CLEAN_REF}-${BUILD_DATE}"
+            else
+              PR_NUM="${{ github.event.pull_request.number }}"
+              TAGS="pr-${PR_NUM}-${SHORT_SHA} pr-${PR_NUM} sha-${SHORT_SHA}"
+            fi
+          elif [ -n "${{ github.ref_name }}" ]; then
+            CLEAN_REF=$(echo "${{ github.ref_name }}" | tr '/' '-')
+            TAGS="${CLEAN_REF}-${SHORT_SHA} sha-${SHORT_SHA} ${CLEAN_REF}-${BUILD_DATE}"
+          else
+            TAGS="main-${SHORT_SHA} sha-${SHORT_SHA} main-${BUILD_DATE}"
+          fi
+
+          echo "Generated tags: ${TAGS}"
+          echo "tags=${TAGS}" >> "$GITHUB_OUTPUT"
+
+      - name: Build Container Image
+        id: build-image
+        uses: redhat-actions/buildah-build@v2
+        with:
+          image: ${{ matrix.image }}
+          tags: ${{ steps.generate-tags.outputs.tags }}
+          context: ${{ matrix.context }}
+          platforms: linux/amd64,linux/arm64,linux/ppc64le,linux/s390x
+          containerfiles: |
+            ${{ matrix.containerfile }}
+
+      - name: Push to Quay Registry
+        id: push-to-quay
+        uses: redhat-actions/push-to-registry@v2
+        with:
+          image: ${{ steps.build-image.outputs.image }}
+          tags: ${{ steps.build-image.outputs.tags }}
+          username: ${{ env.REGISTRY_USER }}
+          password: ${{ env.REGISTRY_PASSWORD }}
+          registry: ${{ env.IMAGE_REGISTRY }}
+
+      - name: Print Pushed Image URLs
+        run: |
+          echo "✅ Successfully built and pushed ${{ matrix.image }}."
+          echo "Registry destination(s): ${{ steps.push-to-quay.outputs.registry-paths }}"
