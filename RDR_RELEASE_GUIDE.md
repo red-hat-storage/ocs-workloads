@@ -420,6 +420,10 @@ Recommended order: roll back the branch first (nothing should point at it), then
 - Tags that did not exist before are removed through the Quay API when `QUAY_API_TOKEN` is set (OAuth token with `repo:write`); otherwise they are listed for manual removal. `skopeo delete` is deliberately not used because it deletes by manifest digest and could remove the source tags sharing that manifest.
 - Requires `skopeo`. With `-m docker|podman` the backup is still taken if `skopeo` is installed.
 
+**Undoing a rollback**
+- Branch: after deleting, `create_rdr_release.sh --rollback` prints (and saves to `.release-backups/release-4.17.branch`) the exact commands to restore it, e.g. `git branch release-4.17 <sha>` and `git push origin <sha>:refs/heads/release-4.17`. Re-running `./create_rdr_release.sh -b release-4.17 --push` also works if `master` has not changed.
+- Images: the backup is kept as `.release-backups/release-4.17.txt.rolled-back`. Re-run `./tag_images.sh -t release-4.17` to re-create the tags from the digests pinned in `rdr/` on `master`.
+
 **Rollback caveats**
 - Deleting the remote branch breaks any ArgoCD ApplicationSet or ACM Subscription already pointing at it.
 - `master`/`main` is never modified by the release scripts, so deleting the branch fully restores the repository.

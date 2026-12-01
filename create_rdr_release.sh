@@ -161,13 +161,16 @@ run_rollback() {
     done
 
     local local_exists=0 remote_exists=0
+    local local_sha="" remote_sha=""
     if git rev-parse --verify "$branch" &>/dev/null; then
         local_exists=1
+        local_sha=$(git rev-parse "$branch")
     fi
     local remote_heads
     if remote_heads=$(git ls-remote --heads origin "$branch" 2>/dev/null); then
         if echo "$remote_heads" | grep -q "refs/heads/${branch}$"; then
             remote_exists=1
+            remote_sha=$(echo "$remote_heads" | grep "refs/heads/${branch}$" | awk '{print $1}' | head -1)
         fi
     else
         print_warning "Cannot reach remote 'origin'; remote branch state is unknown."
@@ -195,6 +198,7 @@ run_rollback() {
         return 0
     fi
 
+    local deleted_local=0 deleted_remote=0
     if [[ "$local_exists" -eq 1 ]]; then
         if [[ "$(git rev-parse --abbrev-ref HEAD)" == "$branch" ]]; then
             if [[ -z "$base" ]]; then
@@ -216,6 +220,7 @@ run_rollback() {
             fi
         fi
         git branch -D "$branch"
+        deleted_local=1
         print_success "Deleted local branch: $branch"
     fi
 
@@ -226,10 +231,30 @@ run_rollback() {
         echo ""
         if [[ $REPLY =~ ^[Yy]$ ]]; then
             git push origin --delete "$branch"
+            deleted_remote=1
             print_success "Deleted remote branch: origin/$branch"
         else
             print_info "Remote branch kept."
         fi
+    fi
+
+    # Save the commands to undo this rollback (the SHAs are otherwise easy to lose).
+    local undo_file=".release-backups/${branch}.branch"
+    local undo_cmds=""
+    if [[ "$deleted_local" -eq 1 ]]; then
+        undo_cmds+="git branch ${branch} ${local_sha}"$'\n'
+    fi
+    if [[ "$deleted_remote" -eq 1 ]]; then
+        # Needs the commit object locally; if it is not, fetch it first (e.g. git fetch origin <sha>).
+        undo_cmds+="git push origin ${remote_sha}:refs/heads/${branch}"$'\n'
+    fi
+    if [[ -n "$undo_cmds" ]]; then
+        mkdir -p .release-backups
+        printf '# Undo of: create_rdr_release.sh -b %s --rollback\n%s' "$branch" "$undo_cmds" > "$undo_file"
+        echo ""
+        print_info "To undo this rollback, run:"
+        printf '%s' "$undo_cmds" | sed 's/^/  /'
+        print_info "(saved to $undo_file; or re-run: $0 -b $branch --push, if master is unchanged)"
     fi
 
     echo ""

@@ -59,7 +59,8 @@ EXAMPLES:
 ROLLBACK:
     Before overwriting any :TAG, the script records its current digest in
     .release-backups/TAG.txt (not committed; the first run's state is kept).
-    --rollback re-points each tag at the recorded digest. Tags that did not
+    --rollback re-points each tag at the recorded digest and keeps the backup as
+    .release-backups/TAG.txt.rolled-back. Tags that did not
     exist before are removed through the Quay API when QUAY_API_TOKEN is set
     (OAuth token with repo:write); otherwise they are listed for manual removal.
     A previous digest can only be restored while Quay still holds that manifest
@@ -316,8 +317,12 @@ run_rollback() {
         print_warning "$manual tag(s) need manual removal. Backup kept at $BACKUP_FILE"
         exit 0
     fi
-    rm -f "$BACKUP_FILE"
+    # Keep the backup so the rollback itself can be undone (re-run tag_images.sh
+    # to re-create the release tags from the pinned digests in rdr/).
+    mv -f "$BACKUP_FILE" "${BACKUP_FILE}.rolled-back"
     print_success "Rollback complete"
+    print_info "Previous backup kept as ${BACKUP_FILE}.rolled-back"
+    print_info "To redo the release tags, run: ./tag_images.sh -t $RELEASE_TAG"
     exit 0
 }
 
