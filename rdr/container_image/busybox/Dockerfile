@@ -8,5 +8,9 @@ COPY rdr/busybox/scripts/simple_io_integrity_check.sh /mnt/
 RUN chmod +x /mnt/simple_io_integrity_check.sh
 COPY rdr/busybox/scripts/simple_io.sh /mnt/
 RUN chmod +x /mnt/simple_io.sh
+COPY rdr/busybox/scripts/kernel_untar.sh /mnt/
+RUN chmod +x /mnt/kernel_untar.sh
+COPY rdr/busybox/scripts/kernel_untar_integrity_check.sh /mnt/
+RUN chmod +x /mnt/kernel_untar_integrity_check.sh
 RUN apk del git automake autoconf build-base --no-cache 
 RUN rm -rf arequal
