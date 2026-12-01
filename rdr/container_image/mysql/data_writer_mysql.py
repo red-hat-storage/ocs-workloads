@@ -119,7 +119,7 @@ def init_database_and_table():
             # Create table with composite uniqueness (writer_id, seq_id) for multi-pod scalability
             create_table_sql = f"""
             CREATE TABLE IF NOT EXISTS `{DB_TABLE_NAME}` (
-                id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                srno BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
                 writer_id VARCHAR(120) NOT NULL,
                 seq_id BIGINT NOT NULL,
                 client_timestamp VARCHAR(35) NOT NULL,
@@ -149,10 +149,19 @@ def init_database_and_table():
                 logger.info(f"Migrating table '{DB_TABLE_NAME}' schema to support multi-pod writer_id...")
                 try:
                     cursor.execute(f"ALTER TABLE `{DB_TABLE_NAME}` ADD COLUMN writer_id VARCHAR(120) NOT NULL DEFAULT 'legacy_writer'")
-                    cursor.execute(f"ALTER TABLE `{DB_TABLE_NAME}` DROP PRIMARY KEY, ADD PRIMARY KEY (id)")
+                    if "srno" not in columns:
+                        cursor.execute(f"ALTER TABLE `{DB_TABLE_NAME}` ADD COLUMN srno BIGINT NOT NULL AUTO_INCREMENT UNIQUE KEY")
                     cursor.execute(f"ALTER TABLE `{DB_TABLE_NAME}` ADD UNIQUE KEY uk_writer_seq (writer_id, seq_id)")
                 except Exception as mig_err:
                     logger.debug(f"Schema migration note: {mig_err}")
+
+            # Create dataviewer user for data-viewer web interface
+            try:
+                cursor.execute("CREATE USER IF NOT EXISTS 'dataviewer'@'%' IDENTIFIED BY 'dataviewer'")
+                cursor.execute(f"GRANT ALL PRIVILEGES ON `{DB_NAME}`.* TO 'dataviewer'@'%'")
+                cursor.execute("FLUSH PRIVILEGES")
+            except Exception as u_err:
+                logger.debug(f"User creation note: {u_err}")
 
             conn.commit()
             cursor.close()
