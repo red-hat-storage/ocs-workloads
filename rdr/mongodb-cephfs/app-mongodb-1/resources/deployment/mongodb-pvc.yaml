@@ -10,4 +10,4 @@ spec:
   storageClassName: ocs-storagecluster-cephfs
   resources:
     requests:
-      storage: 40Gi
+      storage: 95Gi
