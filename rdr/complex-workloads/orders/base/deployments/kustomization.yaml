@@ -1,0 +1,23 @@
+resources:
+- secret.yaml
+- configmap-app.yaml
+- configmap-web.yaml
+- pvcs.yaml
+- services.yaml
+- servers.yaml
+- writers.yaml
+- viewers.yaml
+
+images:
+- name: postgres
+  newTag: "16"
+- name: redis
+  newTag: "7.4"
+- name: rabbitmq
+  newTag: "4.1-management"
+- name: python
+  newTag: "3.12-slim"
+- name: curlimages/curl
+  newTag: "8.11.1"
+- name: nginxinc/nginx-unprivileged
+  newTag: "1.27-alpine"

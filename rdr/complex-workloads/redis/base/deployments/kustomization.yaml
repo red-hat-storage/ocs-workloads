@@ -1,0 +1,11 @@
+resources:
+- redis_configmap.yaml
+- redis_secret.yaml
+- redis_pvc.yaml
+- redis_server.yaml
+- redis_service.yaml
+- redis_writer.yaml
+- redis_viewer.yaml
+images:
+- name: redis
+  newTag: "7.4"

@@ -1,0 +1,10 @@
+resources:
+- configmap.yaml
+- pvcs.yaml
+- brokers.yaml
+- services.yaml
+- writers.yaml
+- viewers.yaml
+images:
+- name: apache/kafka
+  newTag: "3.9.1"

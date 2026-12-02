@@ -1,0 +1,73 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rabbitmq
+  labels:
+    appname: rabbitmq_app_1
+    workloadpattern: rabbitmq_io
+    dr.test/role: server
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: rabbitmq
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: rabbitmq
+        appname: rabbitmq_app_1
+        workloadpattern: rabbitmq_io
+        dr.test/role: server
+    spec:
+      enableServiceLinks: false
+      securityContext:
+        fsGroup: 999
+        fsGroupChangePolicy: OnRootMismatch
+      containers:
+        - name: rabbitmq
+          image: rabbitmq:4.1-management
+          env:
+            - name: RABBITMQ_NODENAME
+              value: rabbit@localhost          # stable node name => same data dir after any pod restart/failover
+            - name: RABBITMQ_MNESIA_BASE
+              value: /var/lib/rabbitmq/mnesia  # data dir is a sub-directory of the mount (avoids lost+found at mount root on RWX)
+          ports:
+            - {name: amqp, containerPort: 5672}
+            - {name: management, containerPort: 15672}
+          readinessProbe:
+            exec:
+              command: ["rabbitmq-diagnostics", "-q", "check_running"]
+            initialDelaySeconds: 60
+            periodSeconds: 15
+            timeoutSeconds: 20
+            failureThreshold: 10
+          livenessProbe:
+            exec:
+              command: ["rabbitmq-diagnostics", "-q", "ping"]
+            initialDelaySeconds: 120
+            periodSeconds: 20
+            timeoutSeconds: 20
+            failureThreshold: 6
+          resources:
+            requests: {cpu: 250m, memory: 512Mi}
+            limits: {cpu: "1", memory: 1Gi}
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/rabbitmq}
+            - {name: config, mountPath: /etc/rabbitmq/conf.d/10-dr.conf, subPath: 10-dr.conf}
+            - {name: credentials, mountPath: /etc/rabbitmq/conf.d/20-credentials.conf, subPath: 20-credentials.conf}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: rabbitmq-data
+        - name: config
+          configMap:
+            name: rabbitmq-config
+            items:
+              - {key: 10-dr.conf, path: 10-dr.conf}
+        - name: credentials
+          secret:
+            secretName: rabbitmq-credentials
+            items:
+              - {key: 20-credentials.conf, path: 20-credentials.conf}

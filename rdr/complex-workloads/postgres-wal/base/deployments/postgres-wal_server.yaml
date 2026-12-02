@@ -1,0 +1,82 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pgwal
+  labels:
+    appname: postgres-wal_app_1
+    workloadpattern: postgres-wal_io
+    app.kubernetes.io/part-of: dr-test
+    app.kubernetes.io/name: pgwal
+    dr.test/role: server
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: pgwal
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: dr-test
+        app.kubernetes.io/name: pgwal
+        dr.test/role: server
+    spec:
+      enableServiceLinks: false
+      securityContext:
+        fsGroup: 999
+        fsGroupChangePolicy: OnRootMismatch
+      containers:
+        - name: postgres
+          image: postgres:16
+          args:
+            - "-c"
+            - "shared_buffers=256MB"
+            - "-c"
+            - "checkpoint_timeout=30min"     # keep many changes only in WAL between checkpoints
+            - "-c"
+            - "max_wal_size=3GB"
+            - "-c"
+            - "full_page_writes=on"
+            - "-c"
+            - "synchronous_commit=on"
+          envFrom:
+            - secretRef:
+                name: postgres-credentials
+          env:
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+            - name: POSTGRES_INITDB_WALDIR
+              value: /var/lib/postgresql/wal/pg_wal     # pg_wal lives on the second PVC
+            - name: POSTGRES_INITDB_ARGS
+              value: "--data-checksums"
+          ports:
+            - name: postgres
+              containerPort: 5432
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "pg_isready -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
+            periodSeconds: 5
+            timeoutSeconds: 5
+          livenessProbe:
+            exec:
+              command: ["sh", "-c", "pg_isready -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
+            initialDelaySeconds: 120          # crash recovery replaying lots of WAL can take a while
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 9
+          resources:
+            requests: {cpu: 250m, memory: 512Mi}
+            limits: {memory: 1Gi}
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+            - name: wal
+              mountPath: /var/lib/postgresql/wal
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: pgwal-data
+        - name: wal
+          persistentVolumeClaim:
+            claimName: pgwal-wal

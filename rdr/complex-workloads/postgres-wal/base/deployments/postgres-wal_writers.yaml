@@ -1,0 +1,94 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pgwal-writer
+  labels:
+    appname: postgres-wal_app_1
+    workloadpattern: postgres-wal_io
+    app.kubernetes.io/part-of: dr-test
+    app.kubernetes.io/name: pgwal-writer
+    dr.test/role: writer
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: pgwal-writer
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: dr-test
+        app.kubernetes.io/name: pgwal-writer
+        dr.test/role: writer
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: writer
+          image: postgres:16
+          command: ["/bin/bash", "/scripts/writer.sh"]
+          env:
+            - {name: MODE, value: insert}
+            - {name: WRITE_INTERVAL, value: "0.05"}    # ~20 commits/s
+            - {name: PAYLOAD_REPEAT, value: "64"}      # ~2 KiB per row
+            - {name: PGHOST, value: pgwal}
+            - name: PGUSER
+              valueFrom: {secretKeyRef: {name: postgres-credentials, key: POSTGRES_USER}}
+            - name: PGPASSWORD
+              valueFrom: {secretKeyRef: {name: postgres-credentials, key: POSTGRES_PASSWORD}}
+            - name: PGDATABASE
+              valueFrom: {secretKeyRef: {name: postgres-credentials, key: POSTGRES_DB}}
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {memory: 256Mi}
+          volumeMounts:
+            - {name: scripts, mountPath: /scripts}
+      volumes:
+        - name: scripts
+          configMap: {name: pg-scripts}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pgwal-updater
+  labels:
+    appname: postgres-wal_app_1
+    workloadpattern: postgres-wal_io
+    app.kubernetes.io/part-of: dr-test
+    app.kubernetes.io/name: pgwal-updater
+    dr.test/role: writer
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: pgwal-updater
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: dr-test
+        app.kubernetes.io/name: pgwal-updater
+        dr.test/role: writer
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: updater
+          image: postgres:16
+          command: ["/bin/bash", "/scripts/writer.sh"]
+          env:
+            - {name: MODE, value: update}
+            - {name: WRITE_INTERVAL, value: "0.2"}
+            - {name: UPDATE_BATCH, value: "20"}        # 20 random rows rewritten per statement
+            - {name: PAYLOAD_REPEAT, value: "64"}
+            - {name: PGHOST, value: pgwal}
+            - name: PGUSER
+              valueFrom: {secretKeyRef: {name: postgres-credentials, key: POSTGRES_USER}}
+            - name: PGPASSWORD
+              valueFrom: {secretKeyRef: {name: postgres-credentials, key: POSTGRES_PASSWORD}}
+            - name: PGDATABASE
+              valueFrom: {secretKeyRef: {name: postgres-credentials, key: POSTGRES_DB}}
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {memory: 256Mi}
+          volumeMounts:
+            - {name: scripts, mountPath: /scripts}
+      volumes:
+        - name: scripts
+          configMap: {name: pg-scripts}
