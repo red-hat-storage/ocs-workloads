@@ -18,6 +18,9 @@ patches:
         path: /spec/storageClassName
         value: ocs-storagecluster-cephfs
       - op: replace
+        path: /spec/resources/requests/storage
+        value: 95Gi
+      - op: replace
         path: /metadata/labels/appname
         value: mysql_app_1
   - target:

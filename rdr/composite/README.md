@@ -70,10 +70,10 @@ All existing workload bases are referenced directly in place, preserving their v
 | Workload | Resources | Storage Class | Access Mode & Capacity |
 |---|---|---|---|
 | **cephfs-shared-pvc** | `Deployment/cephfs-shared-busybox-1` (**5 replicas** writing to 1 shared PVC) | `ocs-storagecluster-cephfs` | `ReadWriteMany`, 94Gi |
-| **multi-pvc-cephfs** | `Deployment/multi-pvc-cephfs-busybox-1` (1 pod mounting 3 CephFS PVCs) | `ocs-storagecluster-cephfs` | 3 × `ReadWriteMany` (94Gi, 44Gi, 76Gi) |
+| **multi-pvc-cephfs** | `Deployment/multi-pvc-cephfs-busybox-1` (1 pod mounting 3 CephFS PVCs) | `ocs-storagecluster-cephfs` | 3 × `ReadWriteMany` (94Gi, 95Gi, 96Gi) |
 | **busybox** | `Deployment/busybox-1-cephfs` | `ocs-storagecluster-cephfs` | `ReadWriteMany`, 94Gi |
-| **mysql** | `Deployment/cephfs-mysql-cephfs`, `Deployment/cephfs-io-writer-mysql` (5) | `ocs-storagecluster-cephfs` | `ReadWriteMany`, 25Gi |
-| **mongodb** | `Deployment/cephfs-mongo-cephfs`, `Deployment/cephfs-io-writer-mongodb` (5) | `ocs-storagecluster-cephfs` | `ReadWriteMany`, 40Gi |
+| **mysql** | `Deployment/cephfs-mysql-cephfs`, `Deployment/cephfs-io-writer-mysql` (5) | `ocs-storagecluster-cephfs` | `ReadWriteMany`, 95Gi |
+| **mongodb** | `Deployment/cephfs-mongo-cephfs`, `Deployment/cephfs-io-writer-mongodb` (5) | `ocs-storagecluster-cephfs` | `ReadWriteMany`, 95Gi |
 | **filebrowser** | `Deployment/cephfs-filebrowser-cephfs`, `Deployment/cephfs-filebrowser-client` | `ocs-storagecluster-cephfs` | `ReadWriteMany`, 94Gi |
 
 ### 3. OpenShift Virtualization / CNV (`overlays/with-cnv`)
