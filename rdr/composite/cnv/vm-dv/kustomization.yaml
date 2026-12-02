@@ -9,8 +9,8 @@ namePrefix: cnv-dv-
 patches:
   - target:
       kind: VirtualMachine
-      name: vm-workload-1
+      name: vm-dv-workload-1
     patch: |-
       - op: replace
-        path: /spec/template/spec/volumes/0/dataVolume/name
-        value: cnv-dv-cirros-source
+        path: /spec/template/spec/volumes/0/persistentVolumeClaim/claimName
+        value: cnv-dv-root-disk-vm-dv

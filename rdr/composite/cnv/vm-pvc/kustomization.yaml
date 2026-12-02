@@ -14,3 +14,10 @@ patches:
       - op: replace
         path: /spec/dataSourceRef/name
         value: cnv-pvc-cirros-source
+  - target:
+      kind: VirtualMachine
+      name: vm-workload-1
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/volumes/0/persistentVolumeClaim/claimName
+        value: cnv-pvc-vm-1-pvc
