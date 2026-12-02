@@ -1,0 +1,12 @@
+resources:
+- postgres-wal_secret.yaml
+- postgres-wal_configmap.yaml
+- postgres-wal_pvc.yaml
+- postgres-wal_server.yaml
+- postgres-wal_service.yaml
+- postgres-wal_writers.yaml
+- postgres-wal_viewer.yaml
+
+images:
+- name: postgres
+  newTag: "16"

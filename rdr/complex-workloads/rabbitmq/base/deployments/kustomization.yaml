@@ -1,0 +1,13 @@
+resources:
+- secrets.yaml
+- configmaps.yaml
+- pvcs.yaml
+- servers.yaml
+- services.yaml
+- writers.yaml
+- viewers.yaml
+images:
+- name: rabbitmq
+  newTag: "4.1-management"
+- name: curlimages/curl
+  newTag: "8.11.1"

@@ -1,0 +1,95 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rabbitmq-config
+  labels:
+    appname: rabbitmq_app_1
+    workloadpattern: rabbitmq_io
+data:
+  10-dr.conf: |
+    loopback_users.guest = true
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rabbitmq-scripts
+  labels:
+    appname: rabbitmq_app_1
+    workloadpattern: rabbitmq_io
+data:
+  common.sh: |
+    API="${RMQ_API:-http://rabbitmq:15672/api}"
+    Q="${QUEUE:-dr-test}"
+    log() { echo "$(date -u +%FT%TZ) [$ROLE] $*"; }
+    c() { curl -s -f -m 10 -u "$RMQ_USER:$RMQ_PASS" -H 'content-type: application/json' "$@"; }
+    declare_queue() {
+      until c -X PUT -d '{"durable":true,"auto_delete":false,"arguments":{"x-queue-type":"quorum"}}' \
+              "$API/queues/%2F/$Q" >/dev/null; do
+        log "waiting for RabbitMQ to declare quorum queue $Q"; sleep 5
+      done
+    }
+    jnum() { grep -o "\"$1\":[0-9]*" | head -1 | cut -d: -f2; }
+  producer.sh: |
+    #!/bin/sh
+    ROLE=producer; . /scripts/common.sh
+    INTERVAL="${WRITE_INTERVAL:-0.1}"; LOG_EVERY="${LOG_EVERY:-500}"
+    STATE=/state/producer.seq
+    declare_queue
+    seq=$(cat "$STATE" 2>/dev/null); seq=${seq:-0}
+    log "queue $Q ready; resuming after seq=$seq"
+    while true; do
+      next=$((seq + 1))
+      body="{\"properties\":{\"delivery_mode\":2},\"routing_key\":\"$Q\",\"payload\":\"$next|$(date +%s)|$HOSTNAME\",\"payload_encoding\":\"string\"}"
+      if c -X POST -d "$body" "$API/exchanges/%2F/amq.default/publish" | grep -q '"routed":true'; then
+        seq=$next
+        echo "$seq" > "$STATE.tmp" && mv "$STATE.tmp" "$STATE"
+        [ $((seq % LOG_EVERY)) -eq 0 ] && log "published seq=$seq"
+      else
+        log "publish seq=$next failed; retrying"; sleep 2
+      fi
+      sleep "$INTERVAL"
+    done
+  consumer.sh: |
+    #!/bin/sh
+    ROLE=consumer; . /scripts/common.sh
+    BACKLOG="${BACKLOG:-5000}"; BATCH="${BATCH:-200}"; LOG_EVERY="${LOG_EVERY:-500}"
+    STATE=/state/consumer.state
+    declare_queue
+    read last gaps dups 2>/dev/null < "$STATE"
+    last=${last:-0}; gaps=${gaps:-0}; dups=${dups:-0}; total=0
+    log "resume last_seq=$last gaps=$gaps duplicates=$dups (keeping backlog of $BACKLOG msgs in queue)"
+    while true; do
+      depth=$(c "$API/queues/%2F/$Q" | jnum messages)
+      if [ -z "$depth" ]; then log "queue stats not available yet (RabbitMQ down or stats not sampled)"; sleep 5; continue; fi
+      excess=$((depth - BACKLOG))
+      if [ "$excess" -le 0 ]; then sleep 1; continue; fi
+      n=$excess; [ "$n" -gt "$BATCH" ] && n=$BATCH
+      seqs=$(c -X POST -d "{\"count\":$n,\"ackmode\":\"ack_requeue_false\",\"encoding\":\"auto\"}" \
+               "$API/queues/%2F/$Q/get" | grep -o '"payload":"[^"]*"' | cut -d'"' -f4 | cut -d'|' -f1)
+      for s in $seqs; do
+        total=$((total + 1))
+        if [ "$s" -le "$last" ]; then
+          dups=$((dups + 1))
+        else
+          if [ "$s" -gt $((last + 1)) ]; then
+            miss=$((s - last - 1)); gaps=$((gaps + miss))
+            log "GAP expected=$((last + 1)) got=$s missing=$miss"
+          fi
+          last=$s
+        fi
+        [ $((total % LOG_EVERY)) -eq 0 ] && log "consumed last_seq=$last gaps=$gaps duplicates=$dups depth=$depth"
+      done
+      echo "$last $gaps $dups" > "$STATE.tmp" && mv "$STATE.tmp" "$STATE"
+    done
+  viewer.sh: |
+    #!/bin/sh
+    ROLE=viewer; . /scripts/common.sh
+    INTERVAL="${VIEW_INTERVAL:-15}"
+    while true; do
+      qj=$(c "$API/queues/%2F/$Q")
+      if [ -z "$qj" ]; then log "SUMMARY rabbitmq=DOWN_OR_QUEUE_MISSING"; sleep "$INTERVAL"; continue; fi
+      alarms=$(c "$API/health/checks/alarms" >/dev/null && echo none || echo ACTIVE)
+      ver=$(c "$API/overview" | grep -o '"rabbitmq_version":"[^"]*"' | cut -d'"' -f4)
+      log "SUMMARY queue=$Q messages=$(echo "$qj" | jnum messages) ready=$(echo "$qj" | jnum messages_ready) unacked=$(echo "$qj" | jnum messages_unacknowledged) persistent=$(echo "$qj" | jnum messages_persistent) bytes=$(echo "$qj" | jnum message_bytes) consumers=$(echo "$qj" | jnum consumers) alarms=$alarms version=$ver"
+      sleep "$INTERVAL"
+    done

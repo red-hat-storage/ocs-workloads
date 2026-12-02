@@ -1,0 +1,91 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rabbitmq-consumer
+  labels:
+    appname: rabbitmq_app_1
+    workloadpattern: rabbitmq_io
+    dr.test/role: viewer
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: rabbitmq-consumer
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: rabbitmq-consumer
+        appname: rabbitmq_app_1
+        workloadpattern: rabbitmq_io
+        dr.test/role: viewer
+    spec:
+      enableServiceLinks: false
+      securityContext:
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+      containers:
+        - name: consumer
+          image: curlimages/curl:8.11.1
+          command: ["/bin/sh", "/scripts/consumer.sh"]
+          env:
+            - {name: BACKLOG, value: "5000"}
+            - {name: BATCH, value: "200"}
+            - name: RMQ_USER
+              valueFrom: {secretKeyRef: {name: rabbitmq-credentials, key: RMQ_USER}}
+            - name: RMQ_PASS
+              valueFrom: {secretKeyRef: {name: rabbitmq-credentials, key: RMQ_PASS}}
+          resources:
+            requests: {cpu: 50m, memory: 32Mi}
+            limits: {cpu: 250m, memory: 128Mi}
+          volumeMounts:
+            - {name: scripts, mountPath: /scripts}
+            - {name: state, mountPath: /state}
+      volumes:
+        - name: scripts
+          configMap: {name: rabbitmq-scripts}
+        - name: state
+          persistentVolumeClaim:
+            claimName: rabbitmq-consumer-state
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rabbitmq-viewer
+  labels:
+    appname: rabbitmq_app_1
+    workloadpattern: rabbitmq_io
+    dr.test/role: viewer
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: rabbitmq-viewer
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: rabbitmq-viewer
+        appname: rabbitmq_app_1
+        workloadpattern: rabbitmq_io
+        dr.test/role: viewer
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: viewer
+          image: curlimages/curl:8.11.1
+          command: ["/bin/sh", "/scripts/viewer.sh"]
+          env:
+            - {name: VIEW_INTERVAL, value: "15"}
+            - name: RMQ_USER
+              valueFrom: {secretKeyRef: {name: rabbitmq-credentials, key: RMQ_USER}}
+            - name: RMQ_PASS
+              valueFrom: {secretKeyRef: {name: rabbitmq-credentials, key: RMQ_PASS}}
+          resources:
+            requests: {cpu: 20m, memory: 32Mi}
+            limits: {cpu: 100m, memory: 64Mi}
+          volumeMounts:
+            - {name: scripts, mountPath: /scripts}
+      volumes:
+        - name: scripts
+          configMap: {name: rabbitmq-scripts}

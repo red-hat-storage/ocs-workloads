@@ -1,0 +1,34 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: orders-loadgen
+  labels:
+    appname: orders_app_1
+    workloadpattern: orders_io
+    dr.test/role: writer
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: orders-loadgen
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: orders-loadgen
+        dr.test/role: writer
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: loadgen
+          image: curlimages/curl:8.11.1
+          command: ["/bin/sh", "/app/loadgen.sh"]
+          env:
+            - {name: WRITE_INTERVAL, value: "0.2"}
+          resources:
+            requests: {cpu: 20m, memory: 32Mi}
+            limits: {cpu: 100m, memory: 64Mi}
+          volumeMounts:
+            - {name: app, mountPath: /app}
+      volumes:
+        - name: app
+          configMap: {name: orders-app}

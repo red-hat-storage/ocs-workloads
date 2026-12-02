@@ -1,0 +1,41 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pg-viewer
+  labels:
+    appname: postgres_app_1
+    workloadpattern: postgres_io
+    dr.test/role: viewer
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      workload: pg-viewer
+  template:
+    metadata:
+      labels:
+        workload: pg-viewer
+        dr.test/role: viewer
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: viewer
+          image: postgres:16
+          command: ["/bin/bash", "/scripts/viewer.sh"]
+          env:
+            - {name: VIEW_INTERVAL, value: "10"}
+            - {name: PGHOST, value: postgres}
+            - name: PGUSER
+              valueFrom: {secretKeyRef: {name: postgres-credentials, key: POSTGRES_USER}}
+            - name: PGPASSWORD
+              valueFrom: {secretKeyRef: {name: postgres-credentials, key: POSTGRES_PASSWORD}}
+            - name: PGDATABASE
+              valueFrom: {secretKeyRef: {name: postgres-credentials, key: POSTGRES_DB}}
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {cpu: 250m, memory: 256Mi}
+          volumeMounts:
+            - {name: scripts, mountPath: /scripts}
+      volumes:
+        - name: scripts
+          configMap: {name: pg-scripts}

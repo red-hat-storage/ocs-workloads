@@ -1,0 +1,8 @@
+resources:
+- shared-files_configmap.yaml
+- shared-files_pvc.yaml
+- shared-files_writer.yaml
+- shared-files_viewer.yaml
+images:
+- name: python
+  newTag: "3.12-slim"

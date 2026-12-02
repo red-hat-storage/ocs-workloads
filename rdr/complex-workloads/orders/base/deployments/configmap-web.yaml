@@ -1,0 +1,122 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: orders-web
+  labels:
+    appname: orders_app_1
+    workloadpattern: orders_io
+data:
+  default.conf: |
+    server {
+      listen 8080;
+      location / {
+        root  /usr/share/nginx/html;
+        index index.html;
+      }
+      location /api/ {
+        proxy_pass http://orders-api:8080;
+        proxy_connect_timeout 5s;
+        proxy_read_timeout 30s;
+      }
+      location = /healthz {
+        proxy_pass http://orders-api:8080/healthz;
+      }
+    }
+
+  index.html: |
+    <!DOCTYPE html>
+    <html lang="en">
+    <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>DR test – orders</title>
+    <style>
+      :root { --bg:#f6f7f9; --card:#fff; --ink:#1d2430; --mute:#6b7383; --ok:#1a7f4b; --bad:#b42318; --warn:#b54708; --line:#e4e7ec; }
+      * { box-sizing: border-box; }
+      body { margin:0; font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--ink); }
+      header { padding:16px 24px; background:var(--card); border-bottom:1px solid var(--line); display:flex; justify-content:space-between; align-items:baseline; gap:16px; flex-wrap:wrap; }
+      h1 { font-size:18px; margin:0; }
+      .meta { color:var(--mute); font-size:12px; }
+      main { padding:20px 24px; max-width:1200px; margin:auto; }
+      .tiles { display:grid; grid-template-columns:repeat(auto-fill,minmax(170px,1fr)); gap:12px; }
+      .tile { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:12px 14px; }
+      .tile .k { color:var(--mute); font-size:12px; }
+      .tile .v { font-size:22px; font-weight:600; font-variant-numeric:tabular-nums; }
+      .ok { color:var(--ok); } .bad { color:var(--bad); } .warn { color:var(--warn); }
+      section { margin-top:20px; background:var(--card); border:1px solid var(--line); border-radius:8px; padding:14px 16px; }
+      h2 { font-size:14px; margin:0 0 10px; }
+      ul.checks { margin:0; padding-left:18px; }
+      table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+      th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); white-space:nowrap; }
+      th { color:var(--mute); font-weight:500; font-size:12px; }
+      .pill { display:inline-block; padding:1px 8px; border-radius:10px; font-size:12px; background:#eef2f6; }
+      .pill.NEW { background:#fef0c7; } .pill.PROCESSED { background:#d1fadf; }
+    </style>
+    </head>
+    <body>
+    <header>
+      <h1>DR test · orders app <span id="health" class="pill">…</span></h1>
+      <div class="meta">served by <span id="host">-</span> · updated <span id="ts">-</span></div>
+    </header>
+    <main>
+      <div class="tiles" id="tiles"></div>
+      <section>
+        <h2>Consistency checks</h2>
+        <ul class="checks" id="checks"><li>loading…</li></ul>
+      </section>
+      <section>
+        <h2>Latest orders</h2>
+        <table>
+          <thead><tr><th>#</th><th>customer</th><th>amount</th><th>status</th><th>created</th><th>processed</th><th>by</th></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </section>
+    </main>
+    <script>
+    const $ = (id) => document.getElementById(id);
+    const fmt = (v) => (v === null || v === undefined) ? "–" : (typeof v === "number" ? v.toLocaleString() : v);
+    const time = (t) => t ? new Date(t).toLocaleTimeString() : "–";
+    function tile(k, v, cls) { return `<div class="tile"><div class="k">${k}</div><div class="v ${cls || ""}">${fmt(v)}</div></div>`; }
+    function esc(s) { return String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
+
+    async function refresh() {
+      try {
+        const s = await (await fetch("/api/stats", {cache: "no-store"})).json();
+        const db = s.db || {}, c = s.cache || {}, q = s.queue || {};
+        $("host").textContent = s.api_host; $("ts").textContent = new Date().toLocaleTimeString();
+        const healthy = db.status === "ok" && c.status === "ok" && q.status === "ok";
+        $("health").textContent = healthy ? "all tiers up" : "degraded";
+        $("health").className = "pill " + (healthy ? "ok" : "bad");
+        $("tiles").innerHTML = [
+          tile("orders in DB", db.total),
+          tile("highest order #", db.max_order_no),
+          tile("missing in DB range", db.missing, db.missing ? "bad" : "ok"),
+          tile("NEW (pending)", db.new),
+          tile("stuck NEW > 60s", db.stuck_new, db.stuck_new ? "warn" : "ok"),
+          tile("processed", db.processed),
+          tile("secs since last order", db.secs_since_last),
+          tile("queue depth", q.depth),
+          tile("redis created counter", c.created),
+          tile("cache drift vs DB", c.drift_vs_db, c.drift_vs_db ? "warn" : "ok"),
+          tile("orphan queue msgs", c.orphan_msgs, c.orphan_msgs ? "bad" : "ok"),
+          tile("duplicate msgs", c.dup_msgs),
+          tile("re-published", c.republished),
+        ].join("");
+        const checks = s.checks || [];
+        $("checks").innerHTML = checks.length ? checks.map(x => `<li class="warn">${esc(x)}</li>`).join("") : `<li class="ok">no inconsistencies detected</li>`;
+      } catch (e) {
+        $("health").textContent = "API unreachable"; $("health").className = "pill bad";
+      }
+      try {
+        const rows = await (await fetch("/api/orders/latest?n=15", {cache: "no-store"})).json();
+        if (Array.isArray(rows)) {
+          $("rows").innerHTML = rows.map(r => `<tr><td>${r.order_no}</td><td>${esc(r.customer)}</td><td>${r.amount}</td>
+            <td><span class="pill ${r.status}">${r.status}</span></td><td>${time(r.created_at)}</td>
+            <td>${time(r.processed_at)}</td><td>${esc(r.processed_by || "")}</td></tr>`).join("");
+        }
+      } catch (e) { /* keep last table */ }
+    }
+    refresh(); setInterval(refresh, 3000);
+    </script>
+    </body>
+    </html>

@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: pgwal
+  labels:
+    appname: postgres-wal_app_1
+    workloadpattern: postgres-wal_io
+spec:
+  selector:
+    app.kubernetes.io/name: pgwal
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: 5432

@@ -1,0 +1,197 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: shared-files-scripts
+  labels:
+    appname: shared-files_app_1
+    workloadpattern: shared-files_io
+data:
+  write.sh: |
+    #!/usr/bin/env bash
+    # Writer: each pod owns a subdir under DATA_DIR and writes sequence-numbered
+    # .dat files, each carrying an embedded sha256 of its payload. A shared log is
+    # appended under flock so all writer pods can share it safely on RWX CephFS.
+    set -u
+
+    DATA_DIR="${DATA_DIR:-/mnt/shared/data}"
+    POD_NAME="${POD_NAME:-unknown-pod}"
+    WRITE_INTERVAL="${WRITE_INTERVAL:-5}"
+    SMALL_FILES="${SMALL_FILES:-false}"
+
+    POD_DIR="${DATA_DIR}/${POD_NAME}"
+    SHARED_LOG="${DATA_DIR}/shared.log"
+    LOCK_FILE="${DATA_DIR}/shared.log.lock"
+
+    mkdir -p "${POD_DIR}"
+
+    if [ "${SMALL_FILES}" = "true" ]; then
+      # small-files mode: many tiny files at a higher rate to stress
+      # CephFS mirroring metadata.
+      payload_bytes="${SMALL_PAYLOAD_BYTES:-4}"
+      interval="${SMALL_WRITE_INTERVAL:-1}"
+    else
+      payload_bytes="${PAYLOAD_BYTES:-4096}"
+      interval="${WRITE_INTERVAL}"
+    fi
+
+    # Resume: find the highest <seq>.dat already present in this pod's subdir.
+    highest=0
+    for f in "${POD_DIR}"/*.dat; do
+      [ -e "${f}" ] || continue
+      b="$(basename "${f}" .dat)"
+      case "${b}" in
+        ''|*[!0-9]*) continue ;;
+      esac
+      if [ "${b}" -gt "${highest}" ]; then
+        highest="${b}"
+      fi
+    done
+    seq=$((highest + 1))
+
+    echo "writer ${POD_NAME} starting at seq ${seq} (small_files=${SMALL_FILES}, payload_bytes=${payload_bytes}, interval=${interval}s)"
+
+    while true; do
+      tmp="${POD_DIR}/.${seq}.tmp"
+      final="${POD_DIR}/${seq}.dat"
+
+      payload="$(head -c "${payload_bytes}" /dev/urandom | base64 | tr -d '\n')"
+      sum="$(printf '%s' "${payload}" | sha256sum | awk '{print $1}')"
+
+      if ! { printf 'sha256:%s\n' "${sum}"; printf '%s' "${payload}"; } > "${tmp}"; then
+        echo "write failed for seq ${seq}, retrying same seq"
+        rm -f "${tmp}"
+        sleep "${interval}"
+        continue
+      fi
+
+      sync "${tmp}" 2>/dev/null || true
+
+      # Atomic publish so a reader never sees a half-written .dat file.
+      if ! mv -f "${tmp}" "${final}"; then
+        echo "publish failed for seq ${seq}, retrying same seq"
+        rm -f "${tmp}"
+        sleep "${interval}"
+        continue
+      fi
+
+      epoch="$(date +%s)"
+      if (
+            flock 9
+            printf '%s|%s|%s|%s\n' "${epoch}" "${POD_NAME}" "${seq}" "${sum}" >> "${SHARED_LOG}"
+         ) 9>"${LOCK_FILE}"; then
+        echo "wrote seq ${seq} sha256 ${sum}"
+        seq=$((seq + 1))
+      else
+        echo "shared-log append failed for seq ${seq}, retrying same seq"
+      fi
+
+      sleep "${interval}"
+    done
+  view.sh: |
+    #!/usr/bin/env bash
+    # Viewer: every VIEW_INTERVAL seconds emit one SUMMARY line describing the
+    # shared dataset written by all writer pods, plus per-writer GAP lines.
+    set -u
+
+    DATA_DIR="${DATA_DIR:-/mnt/shared/data}"
+    VIEW_INTERVAL="${VIEW_INTERVAL:-30}"
+
+    echo "viewer starting, scanning ${DATA_DIR} every ${VIEW_INTERVAL}s"
+
+    while true; do
+      total=0
+      mismatches=0
+      partials=0
+      writers_summary=""
+      gap_lines=""
+
+      for dir in "${DATA_DIR}"/*/; do
+        [ -d "${dir}" ] || continue
+        writer="$(basename "${dir}")"
+
+        count=0
+        max_seq=0
+        unset present
+        declare -A present
+
+        for f in "${dir}"*.dat; do
+          [ -e "${f}" ] || continue
+          b="$(basename "${f}" .dat)"
+          case "${b}" in
+            ''|*[!0-9]*) continue ;;
+          esac
+
+          count=$((count + 1))
+          total=$((total + 1))
+          present["${b}"]=1
+          if [ "${b}" -gt "${max_seq}" ]; then
+            max_seq="${b}"
+          fi
+
+          if [ ! -s "${f}" ]; then
+            partials=$((partials + 1))
+            continue
+          fi
+
+          header="$(head -n 1 "${f}")"
+          embedded="${header#sha256:}"
+          if [ "${header}" = "${embedded}" ]; then
+            # no sha256 header -> treat as partial/corrupt
+            partials=$((partials + 1))
+            continue
+          fi
+
+          payload="$(tail -n +2 "${f}")"
+          actual="$(printf '%s' "${payload}" | sha256sum | awk '{print $1}')"
+          if [ "${actual}" != "${embedded}" ]; then
+            mismatches=$((mismatches + 1))
+          fi
+        done
+
+        # Detect gaps in the 1..max_seq sequence for this writer.
+        gap_count=0
+        ranges=""
+        start=0
+        i=1
+        while [ "${i}" -le "${max_seq}" ]; do
+          if [ -z "${present[${i}]:-}" ]; then
+            gap_count=$((gap_count + 1))
+            if [ "${start}" -eq 0 ]; then
+              start="${i}"
+            fi
+          else
+            if [ "${start}" -ne 0 ]; then
+              end=$((i - 1))
+              if [ "${start}" -eq "${end}" ]; then
+                ranges="${ranges}${start} "
+              else
+                ranges="${ranges}${start}-${end} "
+              fi
+              start=0
+            fi
+          fi
+          i=$((i + 1))
+        done
+        if [ "${start}" -ne 0 ]; then
+          end="${max_seq}"
+          if [ "${start}" -eq "${end}" ]; then
+            ranges="${ranges}${start} "
+          else
+            ranges="${ranges}${start}-${end} "
+          fi
+        fi
+
+        writers_summary="${writers_summary}${writer}(files=${count},max=${max_seq},gaps=${gap_count}) "
+        if [ "${gap_count}" -gt 0 ]; then
+          gap_lines="${gap_lines}GAPS ${writer}: ${ranges}"$'\n'
+        fi
+      done
+
+      printf 'SUMMARY epoch=%s | total=%s | mismatches=%s | partials=%s | writers=[ %s]\n' \
+        "$(date +%s)" "${total}" "${mismatches}" "${partials}" "${writers_summary}"
+      if [ -n "${gap_lines}" ]; then
+        printf '%s' "${gap_lines}"
+      fi
+
+      sleep "${VIEW_INTERVAL}"
+    done
