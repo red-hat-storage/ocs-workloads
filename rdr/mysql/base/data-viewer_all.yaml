@@ -51,10 +51,6 @@ items:
           namespace: openshift
       type: Source
     triggers:
-    - github: {}
-      type: GitHub
-    - generic: {}
-      type: Generic
     - type: ConfigChange
     - imageChange: {}
       type: ImageChange

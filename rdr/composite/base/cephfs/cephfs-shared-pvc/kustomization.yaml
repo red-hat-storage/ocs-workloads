@@ -133,8 +133,8 @@ patches:
       - op: replace
         path: /spec/template/metadata/labels/appgroup
         value: cephfs-shared-group
-      - op: add
-        path: /spec/template/spec/containers/0/env/-
+      - op: replace
+        path: /spec/template/spec/containers/0/env/3
         value:
           name: WRITER_ID
           valueFrom:
