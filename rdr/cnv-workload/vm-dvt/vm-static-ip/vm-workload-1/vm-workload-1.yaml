@@ -45,6 +45,7 @@ spec:
               #cloud-config
               password: fedora
               chpasswd: { expire: False }
+              ssh_pwauth: true
   dataVolumeTemplates:
     - metadata:
         name: vm-static-ip-root-disk-1
