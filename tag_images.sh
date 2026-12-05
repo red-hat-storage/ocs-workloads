@@ -41,6 +41,10 @@ OPTIONS:
     -m, --method METHOD        Tagging method: docker, podman, or skopeo (default: skopeo)
     -a, --authfile FILE        Path to authentication file for skopeo (optional)
     --insecure-policy          Skip signature verification (for skopeo)
+    -f, --force                Overwrite an existing :TAG that points at a DIFFERENT
+                               digest. Without this, the script refuses to clobber a
+                               mismatching tag. A tag already at the source digest is
+                               always skipped (no-op), with or without --force.
     -d, --dry-run              Show what would be done without making changes
     -r, --rollback             Undo a previous run for this tag: restore each :TAG to the
                                digest it had before (or remove it if it did not exist).
@@ -53,6 +57,7 @@ EXAMPLES:
     $0 -t release-4.17 -a ~/.docker/config.json
     $0 -t release-4.17 --insecure-policy
     $0 -t release-4.17 -d
+    $0 -t release-4.17 -f
     $0 -t release-4.17 --rollback
     $0 -t release-4.17 --rollback -d
 
@@ -116,6 +121,7 @@ AUTHFILE=""
 INSECURE_POLICY=false
 DRY_RUN=false
 ROLLBACK=false
+FORCE=false
 
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -137,6 +143,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         -d|--dry-run)
             DRY_RUN=true
+            shift
+            ;;
+        -f|--force)
+            FORCE=true
             shift
             ;;
         -r|--rollback)
@@ -216,31 +226,41 @@ SKOPEO_GLOBAL=""
 SKOPEO_AUTH=""
 [[ -n "$AUTHFILE" ]] && SKOPEO_AUTH="--authfile $AUTHFILE"
 
-# Record the digest currently behind image:RELEASE_TAG ("NONE" if the tag does not
-# exist). An entry from an earlier run is never overwritten, so the backup always
-# holds the state from before the first release attempt. Returns 1 if the current
-# state cannot be determined (the caller then skips the image to stay recoverable).
+# Echo the digest currently behind image:RELEASE_TAG, or "NONE" if the tag does not
+# exist. Returns 1 (and prints to stderr) if the current state cannot be determined,
+# so the caller can skip the image to stay recoverable.
+get_current_tag_digest() {
+    local image=$1 out digest
+    if out=$(skopeo $SKOPEO_GLOBAL inspect $SKOPEO_AUTH --format '{{.Digest}}' "docker://${image}:${RELEASE_TAG}" 2>&1); then
+        digest=$(echo "$out" | grep -o 'sha256:[0-9a-f]\{64\}' | head -1)
+        if [[ -z "$digest" ]]; then
+            print_error "Could not parse current digest of ${image}:${RELEASE_TAG}: $out" >&2
+            return 1
+        fi
+        echo "$digest"
+    elif echo "$out" | grep -qiE "manifest unknown|not found|name unknown"; then
+        echo "NONE"
+    else
+        print_error "Cannot read current state of ${image}:${RELEASE_TAG}: $out" >&2
+        return 1
+    fi
+}
+
+# Record the pre-overwrite state of image:RELEASE_TAG for rollback. $2 is the current
+# digest (or "NONE") as returned by get_current_tag_digest. An entry from an earlier
+# run is never overwritten, so the backup always holds the state from before the first
+# release attempt.
 record_previous_tag() {
-    local image=$1
-    command -v skopeo &>/dev/null || return 0
+    local image=$1 current=$2
     mkdir -p "$BACKUP_DIR"
     if grep -q "^${image}|" "$BACKUP_FILE" 2>/dev/null; then
         return 0
     fi
-    local out digest
-    if out=$(skopeo $SKOPEO_GLOBAL inspect $SKOPEO_AUTH --format '{{.Digest}}' "docker://${image}:${RELEASE_TAG}" 2>&1); then
-        digest=$(echo "$out" | grep -o 'sha256:[0-9a-f]\{64\}' | head -1)
-        if [[ -z "$digest" ]]; then
-            print_error "Could not parse current digest of ${image}:${RELEASE_TAG}: $out"
-            return 1
-        fi
-        print_warning "Tag ${image}:${RELEASE_TAG} already exists (${digest}); it will be overwritten. Previous digest saved for rollback."
-        echo "${image}|${digest}" >> "$BACKUP_FILE"
-    elif echo "$out" | grep -qiE "manifest unknown|not found|name unknown"; then
+    if [[ "$current" == "NONE" ]]; then
         echo "${image}|NONE" >> "$BACKUP_FILE"
     else
-        print_error "Cannot read current state of ${image}:${RELEASE_TAG}: $out"
-        return 1
+        print_warning "Tag ${image}:${RELEASE_TAG} already exists (${current}); it will be overwritten. Previous digest saved for rollback."
+        echo "${image}|${current}" >> "$BACKUP_FILE"
     fi
 }
 
@@ -437,9 +457,11 @@ fi
 # Process each image
 success_count=0
 failed_count=0
+skipped_count=0
 declare -a failed_images
 declare -a tagged_report
 declare -a not_tagged_report
+declare -a skipped_report
 
 for ((i=0; i<${#image_names[@]}; i++)); do
     image="${image_names[$i]}"
@@ -447,21 +469,68 @@ for ((i=0; i<${#image_names[@]}; i++)); do
     print_info "Processing: $image"
 
     if [[ "$DRY_RUN" == "true" ]]; then
-        echo "  Would tag: ${image}${src_ref} → ${image}:${RELEASE_TAG}"
-        echo "  Would push: ${image}:${RELEASE_TAG}"
-        success_count=$((success_count + 1))
-        tagged_report+=("${image}${src_ref}|${image}:${RELEASE_TAG}|DRY-RUN")
+        # Preview overwrite protection when we can inspect the live tag.
+        dry_digest=""
+        if command -v skopeo &>/dev/null; then
+            dry_digest=$(get_current_tag_digest "$image" 2>/dev/null) || dry_digest=""
+        fi
+        if [[ "$src_ref" == @sha256:* && -n "$dry_digest" && "$dry_digest" == "${src_ref#@}" ]]; then
+            print_success "Would skip: ${image}:${RELEASE_TAG} already at ${dry_digest}"
+            skipped_count=$((skipped_count + 1))
+            skipped_report+=("${image}${src_ref}|${image}:${RELEASE_TAG}|SKIPPED")
+        elif [[ -n "$dry_digest" && "$dry_digest" != "NONE" && "$FORCE" != "true" ]]; then
+            print_error "Would refuse: ${image}:${RELEASE_TAG} exists (${dry_digest}); needs --force"
+            failed_count=$((failed_count + 1))
+            not_tagged_report+=("${image}${src_ref}|${image}:${RELEASE_TAG}|SKIPPED-EXISTS")
+        else
+            echo "  Would tag: ${image}${src_ref} → ${image}:${RELEASE_TAG}"
+            echo "  Would push: ${image}:${RELEASE_TAG}"
+            success_count=$((success_count + 1))
+            tagged_report+=("${image}${src_ref}|${image}:${RELEASE_TAG}|DRY-RUN")
+        fi
     else
         if ! command -v skopeo &>/dev/null; then
-            [[ -z "${warned_no_backup:-}" ]] && print_warning "skopeo not found: previous tag state will NOT be backed up, rollback unavailable"
+            [[ -z "${warned_no_backup:-}" ]] && print_warning "skopeo not found: existing-tag protection and rollback backup are UNAVAILABLE; the tag will be overwritten blindly"
             warned_no_backup=1
-        elif ! record_previous_tag "$image"; then
-            print_error "Skipping ${image}: could not back up current ${RELEASE_TAG} state"
-            failed_images+=("$image")
-            failed_count=$((failed_count + 1))
-            not_tagged_report+=("${image}${src_ref}|${image}:${RELEASE_TAG}|FAILED")
-            echo ""
-            continue
+        else
+            # Inspect the live tag once; use it for overwrite protection and backup.
+            if ! current_digest=$(get_current_tag_digest "$image"); then
+                print_error "Skipping ${image}: could not read current ${RELEASE_TAG} state"
+                failed_images+=("$image")
+                failed_count=$((failed_count + 1))
+                not_tagged_report+=("${image}${src_ref}|${image}:${RELEASE_TAG}|FAILED")
+                echo ""
+                continue
+            fi
+
+            # Idempotent skip: the tag already points at the exact source digest.
+            if [[ "$src_ref" == @sha256:* && "$current_digest" == "${src_ref#@}" ]]; then
+                print_success "Skipped: ${image}:${RELEASE_TAG} already at ${current_digest}"
+                skipped_count=$((skipped_count + 1))
+                skipped_report+=("${image}${src_ref}|${image}:${RELEASE_TAG}|SKIPPED")
+                echo ""
+                continue
+            fi
+
+            # Overwrite protection: the tag exists but points elsewhere.
+            if [[ "$current_digest" != "NONE" && "$FORCE" != "true" ]]; then
+                print_error "Refusing to overwrite ${image}:${RELEASE_TAG} (currently ${current_digest}, source ${src_ref#@}). Re-run with --force to overwrite."
+                failed_images+=("$image")
+                failed_count=$((failed_count + 1))
+                not_tagged_report+=("${image}${src_ref}|${image}:${RELEASE_TAG}|SKIPPED-EXISTS")
+                echo ""
+                continue
+            fi
+
+            # Record state for rollback before overwriting.
+            if ! record_previous_tag "$image" "$current_digest"; then
+                print_error "Skipping ${image}: could not back up current ${RELEASE_TAG} state"
+                failed_images+=("$image")
+                failed_count=$((failed_count + 1))
+                not_tagged_report+=("${image}${src_ref}|${image}:${RELEASE_TAG}|FAILED")
+                echo ""
+                continue
+            fi
         fi
         case "$METHOD" in
             skopeo)
@@ -529,6 +598,14 @@ if [[ ${#tagged_report[@]} -gt 0 ]]; then
     done
 fi
 
+if [[ ${#skipped_report[@]} -gt 0 ]]; then
+    for entry in "${skipped_report[@]}"; do
+        IFS='|' read -r src dst status <<< "$entry"
+        target_tag=$(echo "$dst" | sed 's/.*://')
+        printf "  ${YELLOW}%-55s %-15s %s${NC}\n" "$src" ":$target_tag" "$status"
+    done
+fi
+
 if [[ ${#not_tagged_report[@]} -gt 0 ]]; then
     for entry in "${not_tagged_report[@]}"; do
         IFS='|' read -r src dst status <<< "$entry"
@@ -538,15 +615,26 @@ if [[ ${#not_tagged_report[@]} -gt 0 ]]; then
 fi
 
 echo ""
-echo "  Total: $total_images | Tagged: $success_count | Failed: $failed_count"
+echo "  Total: $total_images | Tagged: $success_count | Skipped: $skipped_count | Failed: $failed_count"
 echo ""
 
 if [[ $failed_count -gt 0 ]]; then
-    print_error "Failed to tag the following images:"
-    for failed_image in "${failed_images[@]}"; do
-        echo "  - $failed_image"
+    refused=0
+    for entry in "${not_tagged_report[@]}"; do
+        [[ "$entry" == *"|SKIPPED-EXISTS" ]] && refused=$((refused + 1))
     done
-    echo ""
+    if [[ ${#failed_images[@]} -gt 0 ]]; then
+        print_error "Failed to tag the following images:"
+        for failed_image in "${failed_images[@]}"; do
+            echo "  - $failed_image"
+        done
+        echo ""
+    fi
+    if [[ $refused -gt 0 ]]; then
+        print_warning "$refused tag(s) already exist with a different digest and were NOT overwritten."
+        print_info "Re-run with --force to overwrite them: ./tag_images.sh -t $RELEASE_TAG --force"
+        echo ""
+    fi
     exit 1
 fi
 
