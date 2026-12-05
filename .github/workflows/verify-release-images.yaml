@@ -63,10 +63,13 @@ jobs:
           QUAY_USER: ${{ secrets.QUAY_USER }}
           QUAY_SECRET: ${{ secrets.QUAY_SECRET }}
         run: |
-          set -euo pipefail
+          set -uo pipefail
           if [ -n "${QUAY_USER:-}" ] && [ -n "${QUAY_SECRET:-}" ]; then
-            echo "${QUAY_SECRET}" | skopeo login quay.io -u "${QUAY_USER}" --password-stdin
-            echo "Logged in to quay.io."
+            if echo "${QUAY_SECRET}" | skopeo login quay.io -u "${QUAY_USER}" --password-stdin; then
+              echo "Logged in to quay.io."
+            else
+              echo "::warning::Quay login failed; continuing anonymously (public repos only)."
+            fi
           else
             echo "No Quay credentials configured; proceeding anonymously (public repos only)."
           fi
