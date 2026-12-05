@@ -6,5 +6,5 @@ resources:
   - busybox-sfs-5.yaml
 images:
   - name: quay.io/ocsci/rdr-ocs-workload
-    newTag: latest
+    newTag: release-5.0
     digest: sha256:1655e9041501955c169d2bd7c6b5c4153b4d47efe70efebf7d1f141efc890714

@@ -41,7 +41,7 @@ items:
       contextDir: rdr/mysql/data-viewer
       git:
         uri: https://github.com/red-hat-storage/ocs-workloads.git
-        ref: master
+        ref: release-5.0
       type: Git
     strategy:
       sourceStrategy:
