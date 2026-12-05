@@ -1,0 +1,75 @@
+name: "Verify Release Images"
+
+# Verifies that every pinned rdr/ image has a matching :release-X tag on Quay and
+# that the tag resolves to the exact pinned digest. Runs verify_images.sh with the
+# release branch name as the tag.
+#
+# When it runs:
+#   - push to a release-* branch  -> validates right after the branch is created /
+#     updated (e.g. by create_rdr_release.sh).
+#   - pull_request into a release-* branch -> validates before merge. NOTE: a PR that
+#     changes a pinned digest will fail here until the new digest is tagged with
+#     tag_images.sh (this is intentional — re-tag before merging a pin change).
+#   - workflow_dispatch -> manual run; optionally pass a tag, else uses the branch.
+
+on:
+  push:
+    branches:
+      - 'release-*'
+  pull_request:
+    branches:
+      - 'release-*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to verify (e.g. release-4.17). Defaults to the branch name.'
+        required: false
+        type: string
+
+jobs:
+  verify-release-images:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Determine release tag
+        id: tag
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            TAG="${{ github.base_ref }}"
+          elif [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.tag }}" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${{ github.ref_name }}"
+          fi
+          echo "Release tag: ${TAG}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Install skopeo and yq
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y skopeo
+          sudo curl -fsSL -o /usr/local/bin/yq \
+            https://github.com/mikefarah/yq/releases/latest/download/yq_linux_amd64
+          sudo chmod +x /usr/local/bin/yq
+          skopeo --version
+          yq --version
+
+      - name: Log in to Quay (best-effort, if credentials are configured)
+        env:
+          QUAY_USER: ${{ secrets.QUAY_USER }}
+          QUAY_SECRET: ${{ secrets.QUAY_SECRET }}
+        run: |
+          set -euo pipefail
+          if [ -n "${QUAY_USER:-}" ] && [ -n "${QUAY_SECRET:-}" ]; then
+            echo "${QUAY_SECRET}" | skopeo login quay.io -u "${QUAY_USER}" --password-stdin
+            echo "Logged in to quay.io."
+          else
+            echo "No Quay credentials configured; proceeding anonymously (public repos only)."
+          fi
+
+      - name: Verify release images
+        run: ./verify_images.sh -t "${{ steps.tag.outputs.tag }}" --debug

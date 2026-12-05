@@ -39,6 +39,9 @@ Create a release branch and update RDR workload image tags.
 OPTIONS:
     -b, --branch BRANCH_NAME    Release branch name (required)
     -p, --push                  Push changes to remote repository
+    -f, --force                Reuse an existing LOCAL branch and allow pushing to an
+                               existing REMOTE branch. Without this, the script refuses
+                               to touch a branch that already exists (local or remote).
     -d, --dry-run              Show what would be changed without making changes
     -c, --check                Run preflight checks only (verify prerequisites)
     -r, --rollback             Undo a release: delete the local release branch and,
@@ -50,6 +53,7 @@ EXAMPLES:
     $0 --branch release-4.17 --push
     $0 -b release-4.17 -d
     $0 -b release-4.17 -c
+    $0 -b release-4.17 --force
     $0 -b release-4.17 --rollback
     $0 -b release-4.17 --rollback -d
 
@@ -71,6 +75,7 @@ PUSH_TO_REMOTE=false
 DRY_RUN=false
 PREFLIGHT=false
 ROLLBACK=false
+FORCE=false
 
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -88,6 +93,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         -c|--check)
             PREFLIGHT=true
+            shift
+            ;;
+        -f|--force)
+            FORCE=true
             shift
             ;;
         -r|--rollback)
@@ -143,6 +152,32 @@ fi
 if [[ ! -d "rdr" ]]; then
     print_error "rdr/ directory not found! Please run this script from the repository root."
     exit 1
+fi
+
+# Fail fast: refuse to touch a branch that already exists (local or remote) unless
+# --force. Skipped for rollback (which needs the branch) and preflight (read-only).
+# This runs before any side effects, including in dry-run, so the preview is honest.
+if [[ "$ROLLBACK" != "true" && "$PREFLIGHT" != "true" ]]; then
+    branch_exists_local=false
+    branch_exists_remote=false
+    git rev-parse --verify "$BRANCH_NAME" >/dev/null 2>&1 && branch_exists_local=true
+    git ls-remote --exit-code --heads origin "$BRANCH_NAME" >/dev/null 2>&1 && branch_exists_remote=true
+
+    if [[ "$branch_exists_local" == "true" || "$branch_exists_remote" == "true" ]]; then
+        where=""
+        [[ "$branch_exists_local" == "true" ]] && where="local"
+        [[ "$branch_exists_remote" == "true" ]] && where="${where:+$where and }remote (origin)"
+        if [[ "$FORCE" != "true" ]]; then
+            print_error "Branch '$BRANCH_NAME' already exists ($where)."
+            print_info "Refusing to overwrite an existing release branch."
+            print_info "Re-run with --force to reuse it, or pick a new branch name."
+            remove_hint="git branch -D $BRANCH_NAME"
+            [[ "$branch_exists_remote" == "true" ]] && remove_hint="$remove_hint && git push origin --delete $BRANCH_NAME"
+            print_info "To remove it first: $remove_hint"
+            exit 1
+        fi
+        print_warning "Branch '$BRANCH_NAME' already exists ($where); proceeding because --force was given (no force-push)."
+    fi
 fi
 
 # Undo a release: delete the release branch (local and, if confirmed, remote).
@@ -744,15 +779,9 @@ if [[ "$DRY_RUN" == "true" ]]; then
     exit 0
 fi
 
-# Check if branch already exists locally
+# Branch existence was already validated (and gated by --force) at startup.
 if git rev-parse --verify "$BRANCH_NAME" >/dev/null 2>&1; then
-    print_warning "Branch '$BRANCH_NAME' already exists locally."
-    read -p "Do you want to switch to it and update images? (y/n): " -n 1 -r
-    echo ""
-    if [[ ! $REPLY =~ ^[Yy]$ ]]; then
-        print_info "Aborted by user."
-        exit 0
-    fi
+    print_warning "Reusing existing local branch '$BRANCH_NAME' (--force)."
     git checkout "$BRANCH_NAME"
 else
     # Create new branch
