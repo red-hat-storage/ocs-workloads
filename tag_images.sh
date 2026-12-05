@@ -569,14 +569,18 @@ for ((i=0; i<${#image_names[@]}; i++)); do
 done
 echo ""
 
-# Standalone precheck: run checks and exit without making any changes.
+# Precheck: run read-only checks. On its own it exits with the check result; combined
+# with --dry-run it reports the checks and then falls through to the dry-run preview.
 if [[ "$PRECHECK_ONLY" == "true" ]]; then
-    if run_precheck; then
-        exit 0
-    else
-        print_error "Precheck found blocking issues (see above)."
-        exit 1
+    run_precheck
+    precheck_rc=$?
+    if [[ "$DRY_RUN" != "true" ]]; then
+        [[ $precheck_rc -ne 0 ]] && print_error "Precheck found blocking issues (see above)."
+        exit $precheck_rc
     fi
+    echo ""
+    print_info "Continuing to dry-run preview (--precheck --dry-run)..."
+    echo ""
 fi
 
 # Automatic precheck gate before a real run (opt out with --no-precheck).
