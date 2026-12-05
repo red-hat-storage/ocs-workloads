@@ -45,6 +45,13 @@ OPTIONS:
                                digest. Without this, the script refuses to clobber a
                                mismatching tag. A tag already at the source digest is
                                always skipped (no-op), with or without --force.
+    -p, --precheck             Run read-only checks and EXIT (make no changes): verify
+                               each source image exists, and classify each target
+                               :TAG as NEW / SKIP (already current) / CONFLICT
+                               (exists, different digest). Exit 1 if anything would
+                               block a real run.
+    --no-precheck              Skip the automatic precheck that otherwise runs before
+                               any tagging as a safety gate.
     -d, --dry-run              Show what would be done without making changes
     -r, --rollback             Undo a previous run for this tag: restore each :TAG to the
                                digest it had before (or remove it if it did not exist).
@@ -58,6 +65,7 @@ EXAMPLES:
     $0 -t release-4.17 --insecure-policy
     $0 -t release-4.17 -d
     $0 -t release-4.17 -f
+    $0 -t release-4.17 --precheck
     $0 -t release-4.17 --rollback
     $0 -t release-4.17 --rollback -d
 
@@ -122,6 +130,8 @@ INSECURE_POLICY=false
 DRY_RUN=false
 ROLLBACK=false
 FORCE=false
+PRECHECK_ONLY=false
+NO_PRECHECK=false
 
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -147,6 +157,14 @@ while [[ $# -gt 0 ]]; do
             ;;
         -f|--force)
             FORCE=true
+            shift
+            ;;
+        -p|--precheck)
+            PRECHECK_ONLY=true
+            shift
+            ;;
+        --no-precheck)
+            NO_PRECHECK=true
             shift
             ;;
         -r|--rollback)
@@ -226,24 +244,126 @@ SKOPEO_GLOBAL=""
 SKOPEO_AUTH=""
 [[ -n "$AUTHFILE" ]] && SKOPEO_AUTH="--authfile $AUTHFILE"
 
-# Echo the digest currently behind image:RELEASE_TAG, or "NONE" if the tag does not
-# exist. Returns 1 (and prints to stderr) if the current state cannot be determined,
-# so the caller can skip the image to stay recoverable.
+# Compute the sha256 of a file, using whichever tool is available (sha256sum on
+# Linux, shasum on macOS). Echoes the bare hex digest.
+sha256_of_file() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | awk '{print $1}'
+    else
+        shasum -a 256 "$1" | awk '{print $1}'
+    fi
+}
+
+# Echo the manifest digest currently behind image:RELEASE_TAG, or "NONE" if the tag
+# does not exist. Returns 1 (and prints to stderr) if the current state cannot be
+# determined, so the caller can skip the image to stay recoverable.
+#
+# Uses `inspect --raw` and hashes the manifest bytes ourselves. This is platform
+# agnostic: `inspect --format '{{.Digest}}'` tries to resolve a multi-arch index to
+# the host platform and FAILS on hosts whose arch/os is not in the index (e.g.
+# macOS/arm64 against a linux-only index), which would otherwise break detection.
 get_current_tag_digest() {
-    local image=$1 out digest
-    if out=$(skopeo $SKOPEO_GLOBAL inspect $SKOPEO_AUTH --format '{{.Digest}}' "docker://${image}:${RELEASE_TAG}" 2>&1); then
-        digest=$(echo "$out" | grep -o 'sha256:[0-9a-f]\{64\}' | head -1)
+    local image=$1 tmp err digest msg
+    tmp=$(mktemp)
+    err=$(mktemp)
+    if skopeo $SKOPEO_GLOBAL inspect $SKOPEO_AUTH --raw "docker://${image}:${RELEASE_TAG}" >"$tmp" 2>"$err"; then
+        digest=$(sha256_of_file "$tmp")
+        rm -f "$tmp" "$err"
         if [[ -z "$digest" ]]; then
-            print_error "Could not parse current digest of ${image}:${RELEASE_TAG}: $out" >&2
+            print_error "Could not compute current digest of ${image}:${RELEASE_TAG}" >&2
             return 1
         fi
-        echo "$digest"
-    elif echo "$out" | grep -qiE "manifest unknown|not found|name unknown"; then
-        echo "NONE"
+        echo "sha256:${digest}"
     else
-        print_error "Cannot read current state of ${image}:${RELEASE_TAG}: $out" >&2
+        msg=$(cat "$err")
+        rm -f "$tmp" "$err"
+        if echo "$msg" | grep -qiE "manifest unknown|not found|name unknown"; then
+            echo "NONE"
+        else
+            print_error "Cannot read current state of ${image}:${RELEASE_TAG}: $msg" >&2
+            return 1
+        fi
+    fi
+}
+
+# Return 0 if the given full image ref (image + @sha256:... or :tag) exists on the
+# registry, 1 otherwise. Uses --raw so it is platform agnostic for multi-arch indexes.
+source_exists() {
+    local ref=$1
+    skopeo $SKOPEO_GLOBAL inspect $SKOPEO_AUTH --raw "docker://${ref}" >/dev/null 2>&1
+}
+
+# Read-only precheck: verify every source image exists and classify each target
+# :RELEASE_TAG as NEW / SKIP (already current) / CONFLICT (exists, different digest).
+# Makes no changes. Returns 0 if a real run could proceed cleanly, 1 if blocked.
+# Relies on image_names / image_source_refs being populated by the scan.
+run_precheck() {
+    if ! command -v skopeo &>/dev/null; then
+        print_error "skopeo is required for precheck"
         return 1
     fi
+    print_info "Precheck for :${RELEASE_TAG} (read-only, no changes will be made)"
+    echo ""
+    printf "  %-40s %-9s %s\n" "IMAGE" "SOURCE" "TARGET :${RELEASE_TAG}"
+    printf "  %-40s %-9s %s\n" "-----" "------" "-----------"
+
+    local missing=0 conflicts=0 unknown=0 newc=0 skipc=0
+    local i image src_ref src_state tgt_state cur short
+    for ((i=0; i<${#image_names[@]}; i++)); do
+        image="${image_names[$i]}"
+        src_ref="${image_source_refs[$i]}"
+
+        if source_exists "${image}${src_ref}"; then
+            src_state="OK"
+        else
+            src_state="MISSING"
+            missing=$((missing + 1))
+        fi
+
+        if cur=$(get_current_tag_digest "$image" 2>/dev/null); then
+            if [[ "$cur" == "NONE" ]]; then
+                tgt_state="NEW"
+                newc=$((newc + 1))
+            elif [[ "$src_ref" == @sha256:* && "$cur" == "${src_ref#@}" ]]; then
+                tgt_state="SKIP (already current)"
+                skipc=$((skipc + 1))
+            else
+                tgt_state="CONFLICT (needs --force)"
+                conflicts=$((conflicts + 1))
+            fi
+        else
+            tgt_state="UNKNOWN (read error)"
+            unknown=$((unknown + 1))
+        fi
+
+        short="${image#quay.io/ocsci/}"
+        printf "  %-40s %-9s %s\n" "$short" "$src_state" "$tgt_state"
+    done
+
+    echo ""
+    print_info "Summary: new=$newc  skip=$skipc  conflict=$conflicts  missing-source=$missing  unknown=$unknown"
+
+    local blocking=0
+    if [[ $missing -gt 0 ]]; then
+        print_error "$missing source image(s) missing on the registry — cannot be tagged."
+        blocking=1
+    fi
+    if [[ $unknown -gt 0 ]]; then
+        print_error "$unknown target tag(s) could not be read — resolve before running."
+        blocking=1
+    fi
+    if [[ $conflicts -gt 0 && "$FORCE" != "true" ]]; then
+        print_warning "$conflicts tag(s) already exist with a different digest; they will be refused without --force."
+        blocking=1
+    elif [[ $conflicts -gt 0 && "$FORCE" == "true" ]]; then
+        print_warning "$conflicts tag(s) will be OVERWRITTEN because --force is set."
+    fi
+
+    if [[ $blocking -ne 0 ]]; then
+        return 1
+    fi
+    print_success "Precheck passed — a real run would proceed cleanly."
+    return 0
 }
 
 # Record the pre-overwrite state of image:RELEASE_TAG for rollback. $2 is the current
@@ -448,6 +568,30 @@ for ((i=0; i<${#image_names[@]}; i++)); do
     echo "  - ${image_names[$i]}${image_source_refs[$i]} → ${image_names[$i]}:${RELEASE_TAG}"
 done
 echo ""
+
+# Standalone precheck: run checks and exit without making any changes.
+if [[ "$PRECHECK_ONLY" == "true" ]]; then
+    if run_precheck; then
+        exit 0
+    else
+        print_error "Precheck found blocking issues (see above)."
+        exit 1
+    fi
+fi
+
+# Automatic precheck gate before a real run (opt out with --no-precheck).
+if [[ "$DRY_RUN" != "true" && "$NO_PRECHECK" != "true" ]]; then
+    if command -v skopeo &>/dev/null; then
+        if ! run_precheck; then
+            print_error "Aborting: precheck failed. Fix the issues above, pass --force to overwrite"
+            print_info "conflicting tags, or re-run with --no-precheck to skip this gate."
+            exit 1
+        fi
+        echo ""
+    else
+        print_warning "skopeo not found: skipping precheck gate"
+    fi
+fi
 
 if [[ "$DRY_RUN" == "true" ]]; then
     print_warning "DRY RUN MODE - No images will be tagged or pushed"
