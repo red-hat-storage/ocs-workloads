@@ -237,6 +237,9 @@ Create the release branch and immediately push to remote:
 | `--branch` | `-b` | Release branch name (required) |
 | `--push` | `-p` | Push changes to remote repository |
 | `--dry-run` | `-d` | Show what would be changed without making changes |
+| `--force` | `-f` | Reuse an existing release branch (re-apply transforms) |
+| `--rollback` | `-r` | Delete the release branch (local and, after confirm, remote) |
+| `--cherry-pick COMMITS` | | Backport commit(s) onto an existing release branch, then re-normalize tags/refs |
 | `--help` | `-h` | Show help message |
 
 ## What Gets Updated
@@ -400,6 +403,39 @@ The script provides colored output:
 4. **Commit Confirmation**: Asks before committing changes
 5. **Change Review**: Shows git diff before committing
 6. **Rollback**: `--rollback` on both scripts (see below)
+
+## Backporting a Fix to an Existing Release Branch
+
+When a fix lands on `master` after a release branch was cut, **do not re-cut the branch** —
+re-running `create_rdr_release.sh -b release-4.17` from scratch would branch off *today's*
+`master` and drag in every unrelated change merged since the release, silently altering what
+the release deploys.
+
+Instead, backport only the specific commit(s) with `--cherry-pick`. It operates on the
+**existing** release branch (never creates or re-cuts it): it checks the branch out,
+cherry-picks the chosen commit(s), then re-runs the same transform pass so any `:latest` /
+`master` references the fix reintroduced are normalized to `:release-4.17`.
+
+```bash
+# 1. (If the fix adds a NEW image) make sure its tag exists in Quay first
+./tag_images.sh -t release-4.17
+
+# 2. Preview the backport
+./create_rdr_release.sh -b release-4.17 --cherry-pick <fix-sha> -d
+
+# 3. Apply it (single commit, a comma-separated list, or a range), then push
+./create_rdr_release.sh -b release-4.17 --cherry-pick <fix-sha> -p
+./create_rdr_release.sh -b release-4.17 --cherry-pick <sha1>,<sha2> -p
+./create_rdr_release.sh -b release-4.17 --cherry-pick <sha1>..<sha2> -p
+```
+
+Notes:
+- The release branch intentionally diverges from `master`, so a cherry-pick may conflict.
+  The script stops cleanly and prints the `git cherry-pick --continue` / `--abort` steps;
+  after resolving, re-run `-b release-4.17 --force` to normalize tags/refs.
+- The backported fix is committed first (preserving authorship); normalization is a separate
+  follow-up commit that you confirm before it is created.
+- The working tree must be clean before running.
 
 ## Rolling Back a Release
 

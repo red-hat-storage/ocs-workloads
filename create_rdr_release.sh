@@ -46,6 +46,11 @@ OPTIONS:
     -c, --check                Run preflight checks only (verify prerequisites)
     -r, --rollback             Undo a release: delete the local release branch and,
                                after confirmation, the remote one (use with -d to preview)
+    --cherry-pick COMMITS      Backport commit(s) onto an EXISTING release branch, then
+                               re-normalize rdr/ image tags & branch refs to :BRANCH_NAME.
+                               Accepts a comma-separated list and/or a range (a..b).
+                               Requires -b. Never creates or re-cuts the branch.
+                               Combine with -d to preview and -p to push.
     -h, --help                 Show this help message
 
 EXAMPLES:
@@ -56,6 +61,9 @@ EXAMPLES:
     $0 -b release-4.17 --force
     $0 -b release-4.17 --rollback
     $0 -b release-4.17 --rollback -d
+    $0 -b release-4.17 --cherry-pick abc1234 -d
+    $0 -b release-4.17 --cherry-pick abc1234,def5678 -p
+    $0 -b release-4.17 --cherry-pick abc1234..def5678 -p
 
 DESCRIPTION:
     This script will:
@@ -76,11 +84,16 @@ DRY_RUN=false
 PREFLIGHT=false
 ROLLBACK=false
 FORCE=false
+CHERRY_PICK=""
 
 while [[ $# -gt 0 ]]; do
     case $1 in
         -b|--branch)
             BRANCH_NAME="$2"
+            shift 2
+            ;;
+        --cherry-pick)
+            CHERRY_PICK="$2"
             shift 2
             ;;
         -p|--push)
@@ -142,6 +155,14 @@ if [[ ! "$BRANCH_NAME" =~ ^release- ]]; then
     exit 1
 fi
 
+# Cherry-pick is a mode of its own; it is incompatible with rollback/preflight.
+if [[ -n "$CHERRY_PICK" ]]; then
+    if [[ "$ROLLBACK" == "true" || "$PREFLIGHT" == "true" ]]; then
+        print_error "--cherry-pick cannot be combined with --rollback or --check."
+        exit 1
+    fi
+fi
+
 # Check if we're in a git repository
 if ! git rev-parse --git-dir > /dev/null 2>&1; then
     print_error "Not in a git repository!"
@@ -157,7 +178,7 @@ fi
 # Fail fast: refuse to touch a branch that already exists (local or remote) unless
 # --force. Skipped for rollback (which needs the branch) and preflight (read-only).
 # This runs before any side effects, including in dry-run, so the preview is honest.
-if [[ "$ROLLBACK" != "true" && "$PREFLIGHT" != "true" ]]; then
+if [[ "$ROLLBACK" != "true" && "$PREFLIGHT" != "true" && -z "$CHERRY_PICK" ]]; then
     branch_exists_local=false
     branch_exists_remote=false
     git rev-parse --verify "$BRANCH_NAME" >/dev/null 2>&1 && branch_exists_local=true
@@ -530,13 +551,13 @@ if [[ "$PREFLIGHT" == "true" ]]; then
     exit $?
 fi
 
-if [[ "$DRY_RUN" == "false" ]]; then
+if [[ "$DRY_RUN" == "false" && -z "$CHERRY_PICK" ]]; then
     check_quay_login
     echo ""
 fi
 
-# Check for uncommitted changes
-if [[ -n $(git status -s) ]]; then
+# Check for uncommitted changes (cherry-pick enforces a clean tree in its own handler)
+if [[ -z "$CHERRY_PICK" && -n $(git status -s) ]]; then
     print_warning "You have uncommitted changes:"
     git status -s
     echo ""
@@ -711,6 +732,153 @@ update_file() {
     fi
     return 0
 }
+
+# Backport commit(s) onto an EXISTING release branch, then re-normalize rdr/ tags/refs.
+# This never creates or re-cuts the branch, so it brings in ONLY the chosen commits
+# (not everything merged to master since the branch was cut).
+run_cherry_pick() {
+    local branch=$1
+    local commits=$2
+    local dry_run=$3
+
+    # Normalize a comma-separated list into whitespace-separated tokens.
+    local commit_list
+    commit_list=$(echo "$commits" | tr ',' ' ')
+    if [[ -z "${commit_list// /}" ]]; then
+        print_error "--cherry-pick requires at least one commit (got empty value)."
+        return 1
+    fi
+
+    # The release branch MUST already exist (local or remote); we never create it here.
+    local local_exists=false remote_exists=false
+    git rev-parse --verify "$branch" >/dev/null 2>&1 && local_exists=true
+    git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1 && remote_exists=true
+    if [[ "$local_exists" == "false" && "$remote_exists" == "false" ]]; then
+        print_error "Release branch '$branch' does not exist (local or remote)."
+        print_info "Cherry-pick backports onto an EXISTING release branch; it never creates one."
+        print_info "Create the release first with: $0 -b $branch -p"
+        return 1
+    fi
+
+    # Validate every commit/range resolves before touching anything.
+    local c
+    for c in $commit_list; do
+        if [[ "$c" == *..* ]]; then
+            local lo=${c%%..*} hi=${c##*..}
+            if ! git rev-parse --verify --quiet "${lo}^{commit}" >/dev/null 2>&1 \
+               || ! git rev-parse --verify --quiet "${hi}^{commit}" >/dev/null 2>&1; then
+                print_error "Cannot resolve commit range: $c"
+                return 1
+            fi
+        elif ! git rev-parse --verify --quiet "${c}^{commit}" >/dev/null 2>&1; then
+            print_error "Cannot resolve commit: $c"
+            return 1
+        fi
+    done
+
+    if [[ "$dry_run" == "true" ]]; then
+        print_warning "DRY RUN - nothing will be changed"
+        echo ""
+        print_info "Would check out existing branch: $branch"
+        print_info "Would cherry-pick the following onto '$branch':"
+        for c in $commit_list; do
+            if [[ "$c" == *..* ]]; then
+                git --no-pager log --oneline "$c" | sed 's/^/    /'
+            else
+                git --no-pager show -s --format='    %h %s' "$c"
+            fi
+        done
+        echo ""
+        print_info "Then the transform pass would normalize any ':latest' / 'master' references"
+        print_info "introduced by those commits in rdr/ to ':$branch' (digests preserved)."
+        [[ "$PUSH_TO_REMOTE" == "true" ]] && print_info "Then it would push '$branch' to origin."
+        return 0
+    fi
+
+    # Check out the existing branch (fetch from origin if we only have it remotely).
+    if [[ "$local_exists" == "true" ]]; then
+        git checkout "$branch"
+    else
+        print_info "Local branch missing; checking out from origin/$branch"
+        git fetch origin "$branch" || { print_error "Failed to fetch origin/$branch"; return 1; }
+        git checkout -b "$branch" --track "origin/$branch" || return 1
+    fi
+
+    # cherry-pick requires a clean working tree.
+    if [[ -n $(git status -s) ]]; then
+        print_error "Working tree is not clean. Commit or stash your changes first."
+        git status -s
+        return 1
+    fi
+
+    print_info "Cherry-picking onto '$branch': $commits"
+    # shellcheck disable=SC2086
+    if ! git cherry-pick $commit_list; then
+        echo ""
+        print_error "Cherry-pick stopped (conflict or failure)."
+        print_info "Resolve the conflict, then: git cherry-pick --continue"
+        print_info "Or abort with:              git cherry-pick --abort"
+        print_info "Once the cherry-pick is committed, normalize tags/refs with:"
+        print_info "  $0 -b $branch --force${PUSH_TO_REMOTE:+ -p}"
+        return 1
+    fi
+    print_success "Cherry-pick applied."
+    echo ""
+
+    # Re-normalize tags/branch refs that the backported commit(s) may have reintroduced.
+    print_info "Normalizing image tags / branch references in rdr/ ..."
+    local updated_count=0
+    while IFS= read -r -d '' file; do
+        if update_file "$file" "$branch" "false"; then
+            updated_count=$((updated_count + 1))
+        fi
+    done < <(find rdr -type f \( -name "*.yaml" -o -name "*.yml" \) -print0)
+
+    if [[ $updated_count -gt 0 ]]; then
+        echo ""
+        print_info "Normalization changes:"
+        git --no-pager diff rdr/
+        echo ""
+        read -p "Commit these normalization changes? (y/n): " -n 1 -r
+        echo ""
+        if [[ $REPLY =~ ^[Yy]$ ]]; then
+            git add rdr/
+            git commit -m "Normalize rdr/ image tags and branch refs to $branch after cherry-pick
+
+- Re-applied create_rdr_release.sh transforms to backported commit(s)
+- Only affects rdr/ directory"
+            print_success "Committed normalization for $updated_count file(s)."
+        else
+            print_warning "Normalization changes left uncommitted in the working tree."
+            print_info "Review and commit them manually, or run: git checkout -- rdr/"
+        fi
+    else
+        print_info "No tag/branch normalization needed (backport introduced none)."
+    fi
+
+    if [[ "$PUSH_TO_REMOTE" == "true" ]]; then
+        echo ""
+        print_info "Pushing '$branch' to origin..."
+        if git push origin "$branch"; then
+            print_success "Pushed '$branch' to origin."
+        else
+            print_error "Failed to push '$branch' to origin."
+            return 1
+        fi
+    else
+        echo ""
+        print_info "To push this branch, run: git push origin $branch"
+    fi
+
+    echo ""
+    print_success "Cherry-pick backport onto '$branch' complete!"
+    return 0
+}
+
+if [[ -n "$CHERRY_PICK" ]]; then
+    run_cherry_pick "$BRANCH_NAME" "$CHERRY_PICK" "$DRY_RUN"
+    exit $?
+fi
 
 # If dry run, just show what would be changed
 if [[ "$DRY_RUN" == "true" ]]; then
