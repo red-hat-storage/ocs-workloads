@@ -1,10 +1,35 @@
 resources:
-- ../../base
+- ../../../../../busybox/base
+- simple-io-configmap.yaml
+- replicationsource-rbac.yaml
 patches:
+  - target:
+      kind: PersistentVolumeClaim
+      labelSelector: workloadpattern=simple_io_pvc
+    patch: |-
+      - op: replace
+        path: /spec/storageClassName
+        value: localblock
+      - op: replace
+        path: /spec/resources/requests/storage
+        value: 5Gi
   - target:
       kind: Deployment
       labelSelector: workloadpattern=simple_io
     patch: |-
+      - op: add
+        path: /spec/template/spec/volumes/-
+        value:
+          name: simple-io-script
+          configMap:
+            name: simple-io-script
+            defaultMode: 0755
+      - op: add
+        path: /spec/template/spec/containers/0/volumeMounts/-
+        value:
+          mountPath: /mnt/simple_io.sh
+          name: simple-io-script
+          subPath: simple_io.sh
       - op: replace
         path: /metadata/labels/appname
         value: busybox_app_1
