@@ -237,6 +237,9 @@ Create the release branch and immediately push to remote:
 | `--branch` | `-b` | Release branch name (required) |
 | `--push` | `-p` | Push changes to remote repository |
 | `--dry-run` | `-d` | Show what would be changed without making changes |
+| `--force` | `-f` | Reuse an existing release branch (re-apply transforms) |
+| `--rollback` | `-r` | Delete the release branch (local and, after confirm, remote) |
+| `--cherry-pick COMMITS` | | Backport commit(s) onto an existing release branch, then re-normalize tags/refs |
 | `--help` | `-h` | Show help message |
 
 ## What Gets Updated
@@ -401,12 +404,70 @@ The script provides colored output:
 5. **Change Review**: Shows git diff before committing
 6. **Rollback**: `--rollback` on both scripts (see below)
 
+## Backporting a Fix to an Existing Release Branch
+
+When a fix lands on `master` after a release branch was cut, **do not re-cut the branch** —
+re-running `create_rdr_release.sh -b release-4.17` from scratch would branch off *today's*
+`master` and drag in every unrelated change merged since the release, silently altering what
+the release deploys.
+
+Instead, backport only the specific commit(s) with `--cherry-pick`. It operates on the
+**existing** release branch (never creates or re-cuts it): it checks the branch out,
+cherry-picks the chosen commit(s), then re-runs the same transform pass so any `:latest` /
+`master` references the fix reintroduced are normalized to `:release-4.17`.
+
+```bash
+# 1. (If the fix adds a NEW image) make sure its tag exists in Quay first
+./tag_images.sh -t release-4.17
+
+# 2. Preview the backport
+./create_rdr_release.sh -b release-4.17 --cherry-pick <fix-sha> -d
+
+# 3. Apply it (single commit, a comma-separated list, or a range), then push
+./create_rdr_release.sh -b release-4.17 --cherry-pick <fix-sha> -p
+./create_rdr_release.sh -b release-4.17 --cherry-pick <sha1>,<sha2> -p
+./create_rdr_release.sh -b release-4.17 --cherry-pick <sha1>..<sha2> -p
+```
+
+Notes:
+- The release branch intentionally diverges from `master`, so a cherry-pick may conflict.
+  The script stops cleanly and prints the `git cherry-pick --continue` / `--abort` steps;
+  after resolving, re-run `-b release-4.17 --force` to normalize tags/refs.
+- The backported fix is committed first (preserving authorship) with a
+  `(cherry picked from commit <sha>)` provenance line; normalization is a separate follow-up
+  commit (tagged `Backport-of: <sha>`) that you confirm before it is created.
+- Commits already present on the branch are skipped (no empty cherry-picks).
+- The working tree must be clean, and a stale/diverged local branch is refused before any
+  change (so you never backport onto the wrong base or hit a non-fast-forward push).
+
+### Undoing only a backport
+
+To remove a specific backport **without touching the rest of the release branch**, add
+`--rollback` to the same `--cherry-pick` SHAs. It uses `git revert` (new commits, no history
+rewrite) so ArgoCD/ACM keep tracking the branch safely — unlike the full-branch `--rollback`,
+which deletes the branch.
+
+```bash
+# Preview which commits would be reverted (content commit + its normalization commit)
+./create_rdr_release.sh -b release-4.17 --cherry-pick <fix-sha> --rollback -d
+
+# Revert only that backport, then push
+./create_rdr_release.sh -b release-4.17 --cherry-pick <fix-sha> --rollback -p
+```
+
+The backport is located by the original SHA via its `(cherry picked from commit …)` /
+`Backport-of:` markers, so only its commits are reverted. Already-reverted backports are a
+no-op, and if a later commit touched the same lines the revert stops cleanly with
+`git revert --continue` / `--abort` guidance. (Image tags in Quay are not affected — use
+`./tag_images.sh -t release-4.17 --rollback` for those.)
+
 ## Rolling Back a Release
 
 Each part of a release has its own rollback. Both commands support `-d` to preview.
 
 | What | Command | Effect |
 |---|---|---|
+| A single backport (keep the branch) | `./create_rdr_release.sh -b release-4.17 --cherry-pick <sha> --rollback` | `git revert`s only that backport's commits; the rest of the branch is untouched (see "Undoing only a backport" above) |
 | Release branch (local + remote) | `./create_rdr_release.sh -b release-4.17 --rollback` | Switches to `master`/`main` if needed, deletes the local branch, then asks separately before deleting `origin/release-4.17` |
 | Quay image tags | `./tag_images.sh -t release-4.17 --rollback` | Restores each `:release-4.17` to the digest it had before, or removes it if it did not exist |
 

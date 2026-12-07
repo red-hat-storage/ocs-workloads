@@ -46,6 +46,13 @@ OPTIONS:
     -c, --check                Run preflight checks only (verify prerequisites)
     -r, --rollback             Undo a release: delete the local release branch and,
                                after confirmation, the remote one (use with -d to preview)
+    --cherry-pick COMMITS      Backport commit(s) onto an EXISTING release branch, then
+                               re-normalize rdr/ image tags & branch refs to :BRANCH_NAME.
+                               Accepts a comma-separated list and/or a range (a..b).
+                               Requires -b. Never creates or re-cuts the branch.
+                               Combine with -d to preview and -p to push.
+                               Combine with -r/--rollback to UNDO only that backport
+                               (git revert of its commits; nothing else on the branch).
     -h, --help                 Show this help message
 
 EXAMPLES:
@@ -56,6 +63,11 @@ EXAMPLES:
     $0 -b release-4.17 --force
     $0 -b release-4.17 --rollback
     $0 -b release-4.17 --rollback -d
+    $0 -b release-4.17 --cherry-pick abc1234 -d
+    $0 -b release-4.17 --cherry-pick abc1234,def5678 -p
+    $0 -b release-4.17 --cherry-pick abc1234..def5678 -p
+    $0 -b release-4.17 --cherry-pick abc1234 --rollback -d
+    $0 -b release-4.17 --cherry-pick abc1234 --rollback -p
 
 DESCRIPTION:
     This script will:
@@ -76,11 +88,16 @@ DRY_RUN=false
 PREFLIGHT=false
 ROLLBACK=false
 FORCE=false
+CHERRY_PICK=""
 
 while [[ $# -gt 0 ]]; do
     case $1 in
         -b|--branch)
             BRANCH_NAME="$2"
+            shift 2
+            ;;
+        --cherry-pick)
+            CHERRY_PICK="$2"
             shift 2
             ;;
         -p|--push)
@@ -142,6 +159,15 @@ if [[ ! "$BRANCH_NAME" =~ ^release- ]]; then
     exit 1
 fi
 
+# Cherry-pick modes:
+#   --cherry-pick <shas>              → backport commit(s) onto the release branch
+#   --cherry-pick <shas> --rollback   → undo ONLY that backport (git revert, see below)
+# It cannot be combined with --check (preflight is for fresh-branch creation).
+if [[ -n "$CHERRY_PICK" && "$PREFLIGHT" == "true" ]]; then
+    print_error "--cherry-pick cannot be combined with --check."
+    exit 1
+fi
+
 # Check if we're in a git repository
 if ! git rev-parse --git-dir > /dev/null 2>&1; then
     print_error "Not in a git repository!"
@@ -157,7 +183,7 @@ fi
 # Fail fast: refuse to touch a branch that already exists (local or remote) unless
 # --force. Skipped for rollback (which needs the branch) and preflight (read-only).
 # This runs before any side effects, including in dry-run, so the preview is honest.
-if [[ "$ROLLBACK" != "true" && "$PREFLIGHT" != "true" ]]; then
+if [[ "$ROLLBACK" != "true" && "$PREFLIGHT" != "true" && -z "$CHERRY_PICK" ]]; then
     branch_exists_local=false
     branch_exists_remote=false
     git rev-parse --verify "$BRANCH_NAME" >/dev/null 2>&1 && branch_exists_local=true
@@ -297,7 +323,9 @@ run_rollback() {
     print_info "To undo those, run: ./tag_images.sh -t $branch --rollback"
 }
 
-if [[ "$ROLLBACK" == "true" ]]; then
+# Whole-branch rollback (delete the branch). Skipped when --cherry-pick is also set:
+# that combination is the TARGETED backport rollback, handled later via git revert.
+if [[ "$ROLLBACK" == "true" && -z "$CHERRY_PICK" ]]; then
     run_rollback "$BRANCH_NAME" "$DRY_RUN"
     exit $?
 fi
@@ -530,13 +558,13 @@ if [[ "$PREFLIGHT" == "true" ]]; then
     exit $?
 fi
 
-if [[ "$DRY_RUN" == "false" ]]; then
+if [[ "$DRY_RUN" == "false" && -z "$CHERRY_PICK" ]]; then
     check_quay_login
     echo ""
 fi
 
-# Check for uncommitted changes
-if [[ -n $(git status -s) ]]; then
+# Check for uncommitted changes (cherry-pick enforces a clean tree in its own handler)
+if [[ -z "$CHERRY_PICK" && -n $(git status -s) ]]; then
     print_warning "You have uncommitted changes:"
     git status -s
     echo ""
@@ -711,6 +739,348 @@ update_file() {
     fi
     return 0
 }
+
+# --- Cherry-pick helpers -----------------------------------------------------
+
+# Expand a comma/space list that may contain ranges (a..b) into concrete commit
+# SHAs, oldest-first, de-duplicated. Unresolvable tokens are silently dropped
+# here; callers validate separately.
+_expand_commits() {
+    local raw=$1 t
+    for t in $(echo "$raw" | tr ',' ' '); do
+        if [[ "$t" == *..* ]]; then
+            git rev-list --reverse "$t" 2>/dev/null
+        else
+            git rev-parse --verify --quiet "${t}^{commit}" 2>/dev/null
+        fi
+    done | awk 'NF && !seen[$0]++'
+}
+
+# Confirm the release branch exists somewhere; sets globals cp_local / cp_remote.
+# Returns 1 (with guidance) if it exists nowhere — we never create it here.
+_require_release_branch() {
+    local branch=$1
+    cp_local=false
+    cp_remote=false
+    git rev-parse --verify "$branch" >/dev/null 2>&1 && cp_local=true
+    git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1 && cp_remote=true
+    if [[ "$cp_local" == "false" && "$cp_remote" == "false" ]]; then
+        print_error "Release branch '$branch' does not exist (local or remote)."
+        print_info "This operates on an EXISTING release branch; it never creates one."
+        print_info "Create the release first with: $0 -b $branch -p"
+        return 1
+    fi
+    return 0
+}
+
+# Check out the release branch and refuse to proceed on a stale/diverged base
+# (prevents a wrong backport base and a later non-fast-forward push).
+_checkout_release_branch() {
+    local branch=$1
+    if [[ "$cp_local" == "true" ]]; then
+        git checkout "$branch" || return 1
+    else
+        print_info "Local branch missing; checking out from origin/$branch"
+        git fetch origin "$branch" || { print_error "Failed to fetch origin/$branch"; return 1; }
+        git checkout -b "$branch" --track "origin/$branch" || return 1
+        return 0
+    fi
+    if [[ "$cp_remote" == "true" ]]; then
+        if git fetch origin "$branch" >/dev/null 2>&1; then
+            local behind ahead
+            behind=$(git rev-list --count "${branch}..origin/${branch}" 2>/dev/null || echo 0)
+            ahead=$(git rev-list --count "origin/${branch}..${branch}" 2>/dev/null || echo 0)
+            if [[ "$behind" -gt 0 && "$ahead" -gt 0 ]]; then
+                print_error "Local '$branch' has diverged from origin/$branch (ahead $ahead, behind $behind)."
+                print_info "Reconcile first (e.g. git pull --rebase origin $branch), then retry."
+                return 1
+            elif [[ "$behind" -gt 0 ]]; then
+                print_error "Local '$branch' is $behind commit(s) behind origin/$branch."
+                print_info "Update first: git pull --ff-only origin $branch"
+                return 1
+            fi
+        else
+            print_warning "Could not fetch origin/$branch; proceeding with local state."
+        fi
+    fi
+    return 0
+}
+
+# Given the ORIGINAL commit SHAs the user passed, find the commits ON the release
+# branch that a backport created for them: the content commit (git cherry-pick -x
+# stamps "cherry picked from commit <sha>") and its normalization commit (stamped
+# with a "Backport-of: <sha>" trailer). Output is newest-first, de-duplicated.
+_find_backport_targets() {
+    local ref=$1 raw=$2
+    local resolved; resolved=$(_expand_commits "$raw")
+    local targets="" osha
+    while IFS= read -r osha; do
+        [[ -z "$osha" ]] && continue
+        targets+=$(git log --format=%H --grep="cherry picked from commit $osha" "$ref" 2>/dev/null)$'\n'
+        targets+=$(git log --format=%H --grep="Backport-of: $osha" "$ref" 2>/dev/null)$'\n'
+    done <<< "$resolved"
+    targets=$(printf '%s\n' "$targets" | awk 'NF && !seen[$0]++')
+    [[ -z "$targets" ]] && return 0
+    # Drop commits that already have a revert on this branch (git revert records
+    # "This reverts commit <sha>."), so re-running a rollback is a clean no-op.
+    local kept="" cand
+    while IFS= read -r cand; do
+        [[ -z "$cand" ]] && continue
+        if git log --format=%H --grep="This reverts commit $cand" "$ref" 2>/dev/null | grep -q .; then
+            continue
+        fi
+        kept+="$cand"$'\n'
+    done <<< "$targets"
+    kept=$(printf '%s\n' "$kept" | awk 'NF')
+    [[ -z "$kept" ]] && return 0
+    # Re-order to strict newest-first (topo) so reverts apply cleanly.
+    git rev-list --topo-order "$ref" 2>/dev/null | grep -Fxf <(printf '%s\n' "$kept") || true
+}
+
+# Backport commit(s) onto an EXISTING release branch, then re-normalize rdr/ tags/refs.
+# This never creates or re-cuts the branch, so it brings in ONLY the chosen commits
+# (not everything merged to master since the branch was cut).
+run_cherry_pick() {
+    local branch=$1
+    local commits=$2
+    local dry_run=$3
+
+    _require_release_branch "$branch" || return 1
+
+    # Resolve to concrete SHAs (expands ranges); fail if nothing resolves.
+    local resolved; resolved=$(_expand_commits "$commits")
+    if [[ -z "$resolved" ]]; then
+        print_error "No valid commit resolved from: $commits"
+        return 1
+    fi
+
+    if [[ "$dry_run" == "true" ]]; then
+        print_warning "DRY RUN - nothing will be changed"
+        echo ""
+        print_info "Would check out existing branch: $branch"
+        print_info "Would cherry-pick the following onto '$branch' (already-present commits are skipped):"
+        local s
+        while IFS= read -r s; do
+            git --no-pager show -s --format='    %h %s' "$s"
+        done <<< "$resolved"
+        echo ""
+        print_info "Then the transform pass would normalize any ':latest' / 'master' references"
+        print_info "introduced by those commits in rdr/ to ':$branch' (digests preserved)."
+        [[ "$PUSH_TO_REMOTE" == "true" ]] && print_info "Then it would push '$branch' to origin."
+        return 0
+    fi
+
+    _checkout_release_branch "$branch" || return 1
+
+    # cherry-pick requires a clean working tree.
+    if [[ -n $(git status -s) ]]; then
+        print_error "Working tree is not clean. Commit or stash your changes first."
+        git status -s
+        return 1
+    fi
+
+    # Skip commits already present on the branch (avoids empty cherry-picks).
+    local to_apply="" sha
+    while IFS= read -r sha; do
+        [[ -z "$sha" ]] && continue
+        if git merge-base --is-ancestor "$sha" HEAD 2>/dev/null; then
+            print_warning "Skipping ${sha:0:9} — already present on '$branch'."
+        else
+            to_apply+="$sha "
+        fi
+    done <<< "$resolved"
+    if [[ -z "${to_apply// /}" ]]; then
+        print_info "Nothing to backport — all requested commits are already on '$branch'."
+        return 0
+    fi
+
+    print_info "Cherry-picking onto '$branch': $to_apply"
+    # -x records "(cherry picked from commit <orig>)" so the backport is traceable
+    # and can be rolled back later by its original SHA.
+    # shellcheck disable=SC2086
+    if ! git cherry-pick -x $to_apply; then
+        echo ""
+        if git rev-parse -q --verify CHERRY_PICK_HEAD >/dev/null 2>&1 && git diff --cached --quiet; then
+            print_warning "A commit became empty (its change is already present on '$branch')."
+            print_info "Skip it with:  git cherry-pick --skip"
+            print_info "Or abort all:  git cherry-pick --abort"
+        else
+            print_error "Cherry-pick stopped (conflict)."
+            print_info "Resolve the conflict, then: git cherry-pick --continue"
+            print_info "Or abort with:              git cherry-pick --abort"
+        fi
+        print_info "Once the cherry-pick is committed, normalize tags/refs with:"
+        print_info "  $0 -b $branch --force${PUSH_TO_REMOTE:+ -p}"
+        return 1
+    fi
+    print_success "Cherry-pick applied."
+    echo ""
+
+    # Re-normalize tags/branch refs that the backported commit(s) may have reintroduced.
+    print_info "Normalizing image tags / branch references in rdr/ ..."
+    local updated_count=0
+    while IFS= read -r -d '' file; do
+        if update_file "$file" "$branch" "false"; then
+            updated_count=$((updated_count + 1))
+        fi
+    done < <(find rdr -type f \( -name "*.yaml" -o -name "*.yml" \) -print0)
+
+    if [[ $updated_count -gt 0 ]]; then
+        echo ""
+        print_info "Normalization changes:"
+        git --no-pager diff rdr/
+        echo ""
+        read -p "Commit these normalization changes? (y/n): " -n 1 -r
+        echo ""
+        if [[ $REPLY =~ ^[Yy]$ ]]; then
+            # Stamp a trailer per backported original SHA so the pair (content +
+            # normalization) can be found and reverted by that SHA later.
+            local trailer=""
+            for sha in $to_apply; do
+                trailer+="Backport-of: $sha"$'\n'
+            done
+            git add rdr/
+            git commit -m "Normalize rdr/ image tags and branch refs to $branch after cherry-pick
+
+- Re-applied create_rdr_release.sh transforms to backported commit(s)
+- Only affects rdr/ directory
+
+$trailer"
+            print_success "Committed normalization for $updated_count file(s)."
+        else
+            print_warning "Normalization changes left uncommitted in the working tree."
+            print_info "Review and commit them manually, or run: git checkout -- rdr/"
+        fi
+    else
+        print_info "No tag/branch normalization needed (backport introduced none)."
+    fi
+
+    if [[ "$PUSH_TO_REMOTE" == "true" ]]; then
+        echo ""
+        print_info "Pushing '$branch' to origin..."
+        if git push origin "$branch"; then
+            print_success "Pushed '$branch' to origin."
+        else
+            print_error "Failed to push '$branch' to origin."
+            return 1
+        fi
+    else
+        echo ""
+        print_info "To push this branch, run: git push origin $branch"
+    fi
+
+    echo ""
+    print_success "Cherry-pick backport onto '$branch' complete!"
+    return 0
+}
+
+# Undo ONLY a specific backport on the release branch, by its original SHA(s).
+# Uses git revert (new commits, no history rewrite) so the branch stays safe for
+# ArgoCD/ACM to keep tracking. The rest of the branch is untouched.
+run_cherry_pick_rollback() {
+    local branch=$1
+    local commits=$2
+    local dry_run=$3
+
+    _require_release_branch "$branch" || return 1
+
+    # Validate the user's SHAs resolve in the repo at all.
+    local resolved; resolved=$(_expand_commits "$commits")
+    if [[ -z "$resolved" ]]; then
+        print_error "No valid commit resolved from: $commits"
+        return 1
+    fi
+
+    # Where to search for the backport commits (local branch, else origin/branch).
+    local search_ref="$branch"
+    if [[ "$cp_local" == "false" ]]; then
+        git fetch origin "$branch" >/dev/null 2>&1 || true
+        search_ref="origin/$branch"
+    fi
+
+    local targets; targets=$(_find_backport_targets "$search_ref" "$commits")
+    if [[ -z "$targets" ]]; then
+        print_error "Found no backport of [$commits] on '$branch'."
+        print_info "It may have been applied without this tool's --cherry-pick, or already reverted."
+        print_info "For a full-branch undo instead, use: $0 -b $branch --rollback"
+        return 1
+    fi
+
+    echo ""
+    print_info "Backport commit(s) to revert on '$branch' (newest first):"
+    local t
+    while IFS= read -r t; do
+        [[ -z "$t" ]] && continue
+        git --no-pager show -s --format='    %h %s' "$t"
+    done <<< "$targets"
+    echo ""
+
+    if [[ "$dry_run" == "true" ]]; then
+        print_warning "DRY RUN - nothing will be changed"
+        print_info "Would 'git revert' the commit(s) above (no history rewrite), then"
+        [[ "$PUSH_TO_REMOTE" == "true" ]] && print_info "push '$branch' to origin." \
+            || print_info "leave the revert local (push manually or re-run with -p)."
+        return 0
+    fi
+
+    _checkout_release_branch "$branch" || return 1
+    if [[ -n $(git status -s) ]]; then
+        print_error "Working tree is not clean. Commit or stash your changes first."
+        git status -s
+        return 1
+    fi
+
+    read -p "Revert the backport commit(s) above on '$branch'? (y/n): " -n 1 -r
+    echo ""
+    if [[ ! $REPLY =~ ^[Yy]$ ]]; then
+        print_info "Aborted by user."
+        return 0
+    fi
+
+    # Revert newest-first so earlier reverts don't conflict with later ones.
+    # shellcheck disable=SC2086
+    if ! git revert --no-edit $targets; then
+        echo ""
+        if git rev-parse -q --verify REVERT_HEAD >/dev/null 2>&1 && git diff --cached --quiet; then
+            print_warning "A revert became empty (already undone)."
+            print_info "Skip it with:  git revert --skip"
+        else
+            print_error "Revert stopped (conflict) — likely a later commit touched the same lines."
+            print_info "Resolve, then: git revert --continue"
+        fi
+        print_info "Or abort all:  git revert --abort"
+        return 1
+    fi
+    print_success "Reverted the backport on '$branch'."
+
+    if [[ "$PUSH_TO_REMOTE" == "true" ]]; then
+        echo ""
+        print_info "Pushing '$branch' to origin..."
+        if git push origin "$branch"; then
+            print_success "Pushed '$branch' to origin."
+        else
+            print_error "Failed to push '$branch' to origin."
+            return 1
+        fi
+    else
+        echo ""
+        print_info "To push this branch, run: git push origin $branch"
+    fi
+
+    echo ""
+    print_info "Container image tags are NOT affected by this command."
+    print_success "Backport rollback on '$branch' complete!"
+    return 0
+}
+
+if [[ -n "$CHERRY_PICK" ]]; then
+    if [[ "$ROLLBACK" == "true" ]]; then
+        run_cherry_pick_rollback "$BRANCH_NAME" "$CHERRY_PICK" "$DRY_RUN"
+    else
+        run_cherry_pick "$BRANCH_NAME" "$CHERRY_PICK" "$DRY_RUN"
+    fi
+    exit $?
+fi
 
 # If dry run, just show what would be changed
 if [[ "$DRY_RUN" == "true" ]]; then
