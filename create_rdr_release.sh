@@ -821,8 +821,20 @@ _find_backport_targets() {
     done <<< "$resolved"
     targets=$(printf '%s\n' "$targets" | awk 'NF && !seen[$0]++')
     [[ -z "$targets" ]] && return 0
+    # Drop commits that already have a revert on this branch (git revert records
+    # "This reverts commit <sha>."), so re-running a rollback is a clean no-op.
+    local kept="" cand
+    while IFS= read -r cand; do
+        [[ -z "$cand" ]] && continue
+        if git log --format=%H --grep="This reverts commit $cand" "$ref" 2>/dev/null | grep -q .; then
+            continue
+        fi
+        kept+="$cand"$'\n'
+    done <<< "$targets"
+    kept=$(printf '%s\n' "$kept" | awk 'NF')
+    [[ -z "$kept" ]] && return 0
     # Re-order to strict newest-first (topo) so reverts apply cleanly.
-    git rev-list --topo-order "$ref" 2>/dev/null | grep -Fxf <(printf '%s\n' "$targets") || true
+    git rev-list --topo-order "$ref" 2>/dev/null | grep -Fxf <(printf '%s\n' "$kept") || true
 }
 
 # Backport commit(s) onto an EXISTING release branch, then re-normalize rdr/ tags/refs.
