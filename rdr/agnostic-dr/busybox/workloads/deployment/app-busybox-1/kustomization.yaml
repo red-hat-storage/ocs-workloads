@@ -1,5 +1,10 @@
 resources:
-- ../../../../../busybox/base
+- ../../../../../busybox/base/busybox-dc-1.yaml
+- ../../../../../busybox/base/busybox-pvc-1.yaml
+- ../../../../../busybox/base/busybox-dc-2.yaml
+- ../../../../../busybox/base/busybox-pvc-2.yaml
+- ../../../../../busybox/base/busybox-dc-3.yaml
+- ../../../../../busybox/base/busybox-pvc-3.yaml
 - simple-io-configmap.yaml
 - replicationsource-rbac.yaml
 patches:
