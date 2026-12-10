@@ -108,7 +108,7 @@ cross-volume / cross-store inconsistency.
 ## Workloads
 
 ### postgres — PostgreSQL 16, single volume
-- **PVCs:** `postgres-data` (10Gi). `PGDATA` is a sub-dir, initdb `--data-checksums`.
+- **PVCs:** `postgres-data` (94Gi). `PGDATA` is a sub-dir, initdb `--data-checksums`.
 - **Pods:** `postgres` (server) · `pg-writer` (writer) · `pg-viewer` (viewer).
 - **Writes:** table `dr_writes(seq PK, writer, payload, checksum=md5(payload), version, written_at, updated_at)`;
   inserts ~1 KiB rows, resumes from `max(seq)` on restart, never skips.
@@ -118,13 +118,13 @@ cross-volume / cross-store inconsistency.
 
 ### postgres-wal — PostgreSQL 16, data + WAL on separate volumes
 Detects data and WAL volumes restored to **different points in time**.
-- **PVCs:** `pgwal-data` (10Gi) + `pgwal-wal` (5Gi, `POSTGRES_INITDB_WALDIR`). `checkpoint_timeout=30min`, `max_wal_size=3GB`.
+- **PVCs:** `pgwal-data` (94Gi) + `pgwal-wal` (50Gi, `POSTGRES_INITDB_WALDIR`). `checkpoint_timeout=30min`, `max_wal_size=3GB`.
 - **Pods:** `pgwal` (server) · `pgwal-writer` (insert ~20/s, ~2 KiB) · `pgwal-updater` (MODE=update, rewrites random rows) · `pgwal-viewer`.
 - **Viewer:** postgres `SUMMARY`/`DEEPCHECK` **plus** current WAL LSN and last checkpoint.
 - **Tunables:** `MODE`, `WRITE_INTERVAL`, `PAYLOAD_REPEAT`, `VIEW_INTERVAL`.
 
 ### kafka — 3-broker KRaft cluster
-- **PVCs:** `kafka-0-data` / `kafka-1-data` / `kafka-2-data` (10Gi each) + `kafka-verifier-state` (1Gi).
+- **PVCs:** `kafka-0-data` / `kafka-1-data` / `kafka-2-data` (94Gi each) + `kafka-verifier-state` (1Gi).
 - **Pods:** `kafka-0/1/2` (servers, each own PVC + Service, `publishNotReadyAddresses: true`) ·
   `kafka-producer` (topic `dr-test`, acks=all, idempotent, resumes from last record) ·
   `kafka-load` (perf-test to `dr-load`) · `kafka-verifier` (continuity check, replays, state on own PVC) ·
@@ -133,7 +133,7 @@ Detects data and WAL volumes restored to **different points in time**.
 - **Tunables:** `WRITE_INTERVAL`, `VIEW_INTERVAL`.
 
 ### rabbitmq — single node, quorum queue
-- **PVCs:** `rabbitmq-data` (5Gi) + `rabbitmq-producer-state` (1Gi) + `rabbitmq-consumer-state` (1Gi).
+- **PVCs:** `rabbitmq-data` (50Gi) + `rabbitmq-producer-state` (1Gi) + `rabbitmq-consumer-state` (1Gi).
 - **Pods:** `rabbitmq` (server, `RABBITMQ_NODENAME=rabbit@localhost`, durable quorum queue `dr-test`) ·
   `rabbitmq-producer` (persistent `delivery_mode=2`, last seq on own PVC) ·
   `rabbitmq-consumer` (consumes in order, always leaves `BACKLOG` messages in-flight, state on own PVC) ·
@@ -142,13 +142,13 @@ Detects data and WAL volumes restored to **different points in time**.
 - **Tunables:** `BACKLOG` (default 5000), `BATCH`, `WRITE_INTERVAL`, `VIEW_INTERVAL`.
 
 ### redis — Redis 7.4, AOF + RDB
-- **PVCs:** `redis-data` (5Gi). `--appendonly yes --appendfsync everysec --save "60 1000"`, `requirepass`.
+- **PVCs:** `redis-data` (50Gi). `--appendonly yes --appendfsync everysec --save "60 1000"`, `requirepass`.
 - **Pods:** `redis` (server) · `redis-writer` (MULTI/EXEC: `RPUSH dr:log`, `SET dr:last_seq`, SET a random ~1 KiB blob key) · `redis-viewer`.
 - **Viewer:** `SUMMARY` = list length / first-last seq / missing / `dr:last_seq` matches tail / last-write age / persistence status.
 - **Tunables:** `WRITE_INTERVAL`, `VIEW_INTERVAL`.
 
 ### orders — multi-tier app (postgres + redis + rabbitmq + API/worker/web)
-- **PVCs:** `orders-postgres-data` (10Gi) + `orders-redis-data` (5Gi) + `orders-rabbitmq-data` (5Gi).
+- **PVCs:** `orders-postgres-data` (94Gi) + `orders-redis-data` (50Gi) + `orders-rabbitmq-data` (50Gi).
 - **Pods:** `orders-postgres` / `orders-redis` / `orders-rabbitmq` (servers) ·
   `orders-api` (2 replicas, stateless; deps via `pip --target` initContainer into an emptyDir) ·
   `orders-worker` (consume → `NEW`→`PROCESSED`, ack after commit, reconciler re-publishes stuck orders) ·
@@ -160,7 +160,7 @@ Detects data and WAL volumes restored to **different points in time**.
 - **Tunables:** `MODE`, `WRITE_INTERVAL`, `VIEW_INTERVAL`.
 
 ### shared-files — CephFS RWX shared volume (cephfs only)
-- **PVCs:** `shared-files-pv-claim` (10Gi, RWX, `ocs-storagecluster-cephfs`), mounted by all pods.
+- **PVCs:** `shared-files-pv-claim` (94Gi, RWX, `ocs-storagecluster-cephfs`), mounted by all pods.
 - **Pods:** `shared-files-writer` (**3 replicas**, each writes `<pod>/<seq>.dat` with embedded sha256 and
   appends to a shared log under `flock`) · `shared-files-viewer`.
 - **Viewer:** `SUMMARY` = files per writer / seq gaps / checksum mismatches / partial or zero-byte files.
