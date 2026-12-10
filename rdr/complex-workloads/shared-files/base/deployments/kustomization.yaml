@@ -4,5 +4,6 @@ resources:
 - shared-files_writer.yaml
 - shared-files_viewer.yaml
 images:
-- name: python
+- name: quay.io/lib/python
   newTag: "3.12-slim"
+  digest: sha256:dc925719605bf69d6a0efcc170986fda197f040993ec534d49463c5fcee1c29e

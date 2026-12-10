@@ -25,7 +25,7 @@ spec:
         fsGroupChangePolicy: OnRootMismatch
       containers:
         - name: postgres
-          image: postgres:16
+          image: quay.io/lib/postgres:16
           env:
             - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}
             - {name: POSTGRES_INITDB_ARGS, value: "--data-checksums"}
@@ -86,7 +86,7 @@ spec:
         fsGroupChangePolicy: OnRootMismatch
       containers:
         - name: redis
-          image: redis:7.4
+          image: quay.io/lib/redis:7.4
           command: ["sh", "-c", "mkdir -p /data/redis && exec redis-server --dir /data/redis --appendonly yes --appendfsync everysec --save '60 1000' --requirepass \"$REDIS_PASSWORD\""]
           env:
             - name: REDIS_PASSWORD
@@ -141,7 +141,7 @@ spec:
         fsGroupChangePolicy: OnRootMismatch
       containers:
         - name: rabbitmq
-          image: rabbitmq:4.1-management
+          image: quay.io/lib/rabbitmq:4.1-management
           env:
             - {name: RABBITMQ_NODENAME, value: rabbit@localhost}
           ports:
@@ -197,7 +197,7 @@ spec:
       enableServiceLinks: false
       initContainers:
         - name: deps
-          image: python:3.12-slim
+          image: quay.io/lib/python:3.12-slim
           command: ["pip", "install", "--no-cache-dir", "--target", "/deps", "-r", "/app/requirements.txt"]
           resources:
             requests: {cpu: 100m, memory: 128Mi}
@@ -207,7 +207,7 @@ spec:
             - {name: deps, mountPath: /deps}
       containers:
         - name: api
-          image: python:3.12-slim
+          image: quay.io/lib/python:3.12-slim
           command: ["python", "-u", "/app/app.py"]
           env:
             - {name: MODE, value: api}
@@ -272,7 +272,7 @@ spec:
       enableServiceLinks: false
       initContainers:
         - name: deps
-          image: python:3.12-slim
+          image: quay.io/lib/python:3.12-slim
           command: ["pip", "install", "--no-cache-dir", "--target", "/deps", "-r", "/app/requirements.txt"]
           resources:
             requests: {cpu: 100m, memory: 128Mi}
@@ -282,7 +282,7 @@ spec:
             - {name: deps, mountPath: /deps}
       containers:
         - name: worker
-          image: python:3.12-slim
+          image: quay.io/lib/python:3.12-slim
           command: ["python", "-u", "/app/app.py"]
           env:
             - {name: MODE, value: worker}

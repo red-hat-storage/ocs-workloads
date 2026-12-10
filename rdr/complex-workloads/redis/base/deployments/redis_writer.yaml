@@ -23,7 +23,7 @@ spec:
       enableServiceLinks: false
       containers:
         - name: writer
-          image: redis:7.4
+          image: quay.io/lib/redis:7.4
           command: ["/bin/bash", "/scripts/writer.sh"]
           env:
             - name: REDIS_HOST

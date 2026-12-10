@@ -28,7 +28,7 @@ spec:
         fsGroupChangePolicy: OnRootMismatch
       containers:
         - name: redis
-          image: redis:7.4
+          image: quay.io/lib/redis:7.4
           command: ["sh", "-c"]
           args:
             - |

@@ -20,7 +20,7 @@ spec:
       enableServiceLinks: false
       containers:
         - name: viewer
-          image: postgres:16
+          image: quay.io/lib/postgres:16
           command: ["/bin/bash", "/scripts/viewer.sh"]
           env:
             - {name: VIEW_INTERVAL, value: "10"}

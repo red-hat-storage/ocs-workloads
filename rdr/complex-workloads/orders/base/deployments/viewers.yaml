@@ -20,7 +20,7 @@ spec:
       enableServiceLinks: false
       containers:
         - name: viewer
-          image: curlimages/curl:8.11.1
+          image: quay.io/curl/curl:8.11.1
           command: ["/bin/sh", "/app/viewer.sh"]
           env:
             - {name: VIEW_INTERVAL, value: "10"}
@@ -55,7 +55,7 @@ spec:
       enableServiceLinks: false
       containers:
         - name: nginx
-          image: nginxinc/nginx-unprivileged:1.27-alpine
+          image: quay.io/nginx/nginx-unprivileged:1.27-alpine
           ports:
             - {name: http, containerPort: 8080}
           readinessProbe:

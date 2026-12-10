@@ -76,9 +76,14 @@ Watch a workload's health:
 oc logs -n <ns> -l dr.test/role=viewer -f | grep -E 'SUMMARY|GAP|DEEPCHECK'
 ```
 
-Images are pinned in each `base/deployments/kustomization.yaml` (`images:`):
-`postgres:16`, `apache/kafka:3.9.1`, `rabbitmq:4.1-management`, `redis:7.4`,
-`curlimages/curl:8.11.1`, `python:3.12-slim`, `nginxinc/nginx-unprivileged:1.27-alpine`.
+Images are pulled from quay.io (to avoid Docker Hub rate limits) and pinned by
+digest in each `base/deployments/kustomization.yaml` (`images:`):
+`quay.io/lib/postgres:16`, `quay.io/lib/rabbitmq:4.1-management`,
+`quay.io/lib/redis:7.4`, `quay.io/lib/python:3.12-slim`,
+`quay.io/curl/curl:8.11.1`, `quay.io/nginx/nginx-unprivileged:1.27-alpine`,
+and `apache/kafka:3.9.1` (no quay mirror for this version; still Docker Hub).
+These are upstream community images in registries we do not control, so the
+release tagging scripts skip them — the digest pin is what makes them immutable.
 
 ## What each workload does and writes
 

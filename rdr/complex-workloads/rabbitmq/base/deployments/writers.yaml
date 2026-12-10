@@ -27,7 +27,7 @@ spec:
         fsGroupChangePolicy: OnRootMismatch
       containers:
         - name: producer
-          image: curlimages/curl:8.11.1
+          image: quay.io/curl/curl:8.11.1
           command: ["/bin/sh", "/scripts/producer.sh"]
           env:
             - {name: WRITE_INTERVAL, value: "0.1"}

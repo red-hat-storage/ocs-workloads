@@ -28,7 +28,7 @@ spec:
         fsGroupChangePolicy: OnRootMismatch
       containers:
         - name: postgres
-          image: postgres:16
+          image: quay.io/lib/postgres:16
           args:
             - "-c"
             - "shared_buffers=256MB"
