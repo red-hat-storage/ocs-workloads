@@ -58,25 +58,28 @@ The following **8 container images** are used in the `rdr/` workloads and must b
    - Used in: File browser client workloads
    - Files: file-browser deployment files
 
+### Complex-workloads images in quay.io/ocsci/ (7 images)
+
+Upstream community images (postgres, redis, rabbitmq, python, curl, nginx, kafka)
+mirrored into our own `quay.io/ocsci` org so they are not subject to Docker Hub
+rate limits or flaky community mirrors. They are pinned by digest in their
+kustomize `images:` blocks and, because they live in our org, are re-tagged to
+`:release-X` like every other `ocsci` image.
+
+9.  **quay.io/ocsci/postgres** — `:16` (mirror of `postgres:16`)
+10. **quay.io/ocsci/redis** — `:7.4` (mirror of `redis:7.4`)
+11. **quay.io/ocsci/rabbitmq** — `:4.1-management` (mirror of `rabbitmq:4.1-management`)
+12. **quay.io/ocsci/python** — `:3.12-slim` (mirror of `python:3.12-slim`)
+13. **quay.io/ocsci/curl** — `:8.11.1` (mirror of `curlimages/curl:8.11.1`)
+14. **quay.io/ocsci/nginx-unprivileged** — `:1.27-alpine` (mirror of `nginxinc/nginx-unprivileged:1.27-alpine`)
+15. **quay.io/ocsci/kafka** — `:3.9.1` (mirror of `apache/kafka:3.9.1`)
+
 ### External Images (Optional - not tagged)
 
-These are upstream community images in registries we do **not** control, so they
-cannot be re-tagged to `:release-X`. They are pinned by digest in their
-kustomize `images:` blocks (the digest is what makes them immutable) and are
-skipped by `tag_images.sh` / `verify_images.sh`.
-
-9. **quay.io/prometheus/busybox**
+16. **quay.io/prometheus/busybox**
    - Current: `quay.io/prometheus/busybox:latest`
    - Release: Not required (external image)
-   - Note: This is an external Prometheus image. You don't need to tag this unless you want to pin a specific version.
-
-10. **Complex-workloads community images** (`rdr/complex-workloads/`)
-   - `quay.io/lib/postgres:16`, `quay.io/lib/rabbitmq:4.1-management`,
-     `quay.io/lib/redis:7.4`, `quay.io/lib/python:3.12-slim`,
-     `quay.io/curl/curl:8.11.1`, `quay.io/nginx/nginx-unprivileged:1.27-alpine`.
-   - Release: Not required (external, digest-pinned). Skipped by the scripts.
-   - Note: `quay.io/ocsci/kafka:3.9.1` (a mirror of `apache/kafka:3.9.1`) lives in
-     our own org and IS tagged to `:release-X` like the other `ocsci` images.
+   - Note: This is an external Prometheus image in a registry we don't control. You don't need to tag this unless you want to pin a specific version.
 
 ---
 
@@ -120,8 +123,7 @@ The `tag_images.sh` and `verify_images.sh` scripts **automatically detect** all 
 **How it works:**
 1. Scripts read the pinned digests from every kustomize `images:` block (via `yq`)
    and from digest-pinned VM `url:` fields — this is the source of truth.
-2. Exclude external images we don't control (`quay.io/prometheus/*`,
-   `quay.io/lib/*`, `quay.io/curl/*`, `quay.io/nginx/*`).
+2. Exclude external images we don't control (`quay.io/prometheus/*`).
 3. `tag_images.sh` copies each `name@sha256:<digest>` to `name:release-X`
    (`skopeo copy --all`, preserving multi-arch), so the release tag is guaranteed
    to match exactly the digest master tested — even if `:latest` has since moved.
@@ -354,7 +356,7 @@ Follow these steps in order:
 
 - **Timing**: Always tag and push container images to Quay BEFORE running the `create_rdr_release.sh` script
 - **Permissions**: Ensure you have push permissions to the Quay repositories
-- **External Images**: `quay.io/prometheus/busybox` and the complex-workloads community images (`quay.io/lib/*`, `quay.io/curl/*`, `quay.io/nginx/*`) are external, digest-pinned, and don't need to be tagged (`quay.io/ocsci/kafka` is ours and IS tagged)
+- **External Images**: `quay.io/prometheus/busybox` is external, digest-pinned, and doesn't need to be tagged. The complex-workloads images are mirrored under `quay.io/ocsci/*` and ARE tagged like the other `ocsci` images.
 - **Verification**: Always verify images exist in Quay before updating YAML files
 - **Consistency**: Use the exact same release tag for all images and the git branch
 - **Digests are the source of truth**: `tag_images.sh` copies from the pinned

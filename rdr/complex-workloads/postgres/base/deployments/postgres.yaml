@@ -25,7 +25,7 @@ spec:
         fsGroupChangePolicy: OnRootMismatch
       containers:
         - name: postgres
-          image: quay.io/lib/postgres:16
+          image: quay.io/ocsci/postgres:16
           args: ["-c", "shared_buffers=256MB", "-c", "max_connections=100"]
           envFrom:
             - secretRef:

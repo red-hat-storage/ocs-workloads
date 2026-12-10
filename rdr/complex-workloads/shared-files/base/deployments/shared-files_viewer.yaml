@@ -24,7 +24,7 @@ spec:
       enableServiceLinks: false
       containers:
       - name: viewer
-        image: quay.io/lib/python:3.12-slim
+        image: quay.io/ocsci/python:3.12-slim
         command: ["/bin/bash", "/scripts/view.sh"]
         env:
         - name: DATA_DIR

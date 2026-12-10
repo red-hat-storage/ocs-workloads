@@ -9,21 +9,21 @@ resources:
 - viewers.yaml
 
 images:
-- name: quay.io/lib/postgres
+- name: quay.io/ocsci/postgres
   newTag: "16"
-  digest: sha256:18ed53c6978bf519032a4cd648421e56973cc15516e6a0b699770a49051bfb0b
-- name: quay.io/lib/redis
+  digest: sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
+- name: quay.io/ocsci/redis
   newTag: "7.4"
-  digest: sha256:1eeedfa9ae00ad214df5b7cf450313ca244a6bab51994cbd8d7f382d50828986
-- name: quay.io/lib/rabbitmq
+  digest: sha256:7b9de80a47dc5e70d744f71aa12663928926405106cc688ebee9540af2ef9f30
+- name: quay.io/ocsci/rabbitmq
   newTag: "4.1-management"
-  digest: sha256:c5239ad28348b428cd59cce5a3cf3f0166790e599570d9420577c54bbc4c4ee9
-- name: quay.io/lib/python
+  digest: sha256:8544248931ca3c51b79ca06378b4124b567541e700f69ee257f649d53d42eb9b
+- name: quay.io/ocsci/python
   newTag: "3.12-slim"
-  digest: sha256:dc925719605bf69d6a0efcc170986fda197f040993ec534d49463c5fcee1c29e
-- name: quay.io/curl/curl
+  digest: sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+- name: quay.io/ocsci/curl
   newTag: "8.11.1"
   digest: sha256:2db4e6a8fd6a0e4d0db5828b2722cf6db15c3005178a4c65588b903e4784ba11
-- name: quay.io/nginx/nginx-unprivileged
+- name: quay.io/ocsci/nginx-unprivileged
   newTag: "1.27-alpine"
-  digest: sha256:65e3e85dbaed8ba248841d9d58a899b6197106c23cb0ff1a132b7bfe0547e4c0
+  digest: sha256:296eb687d1f06eac02d2ff454c3c2fe25cdd9a1fb10fc8cb837302edb4a82941

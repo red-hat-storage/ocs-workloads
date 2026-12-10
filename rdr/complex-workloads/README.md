@@ -76,18 +76,16 @@ Watch a workload's health:
 oc logs -n <ns> -l dr.test/role=viewer -f | grep -E 'SUMMARY|GAP|DEEPCHECK'
 ```
 
-Images are pulled from quay.io (to avoid Docker Hub rate limits) and pinned by
-digest in each `base/deployments/kustomization.yaml` (`images:`):
-`quay.io/lib/postgres:16`, `quay.io/lib/rabbitmq:4.1-management`,
-`quay.io/lib/redis:7.4`, `quay.io/lib/python:3.12-slim`,
-`quay.io/curl/curl:8.11.1`, `quay.io/nginx/nginx-unprivileged:1.27-alpine`,
-and `quay.io/ocsci/kafka:3.9.1` (mirror of `apache/kafka:3.9.1`, since Apache
-publishes no quay image for this version).
-The `quay.io/lib/*`, `quay.io/curl/*` and `quay.io/nginx/*` images are upstream
-community images in registries we do not control, so the release tagging scripts
-skip them — the digest pin is what makes them immutable. `quay.io/ocsci/kafka`
-is in our own org, so it is re-tagged to `:release-X` like the other `ocsci`
-images.
+All images are mirrored into our own `quay.io/ocsci` org (to avoid Docker Hub
+rate limits and unreliable community mirrors) and pinned by digest in each
+`base/deployments/kustomization.yaml` (`images:`):
+`quay.io/ocsci/postgres:16`, `quay.io/ocsci/rabbitmq:4.1-management`,
+`quay.io/ocsci/redis:7.4`, `quay.io/ocsci/python:3.12-slim`,
+`quay.io/ocsci/curl:8.11.1`, `quay.io/ocsci/nginx-unprivileged:1.27-alpine`,
+and `quay.io/ocsci/kafka:3.9.1` (mirror of `apache/kafka:3.9.1`).
+Because these live in our own org, the release tagging scripts re-tag them to
+`:release-X` like every other `ocsci` image, and the digest pin keeps them
+reproducible.
 
 ## What each workload does and writes
 

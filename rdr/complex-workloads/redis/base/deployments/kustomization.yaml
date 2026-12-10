@@ -7,6 +7,6 @@ resources:
 - redis_writer.yaml
 - redis_viewer.yaml
 images:
-- name: quay.io/lib/redis
+- name: quay.io/ocsci/redis
   newTag: "7.4"
-  digest: sha256:1eeedfa9ae00ad214df5b7cf450313ca244a6bab51994cbd8d7f382d50828986
+  digest: sha256:7b9de80a47dc5e70d744f71aa12663928926405106cc688ebee9540af2ef9f30

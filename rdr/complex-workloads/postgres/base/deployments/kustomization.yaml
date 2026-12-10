@@ -8,6 +8,6 @@ resources:
 - postgres_viewer.yaml
 
 images:
-- name: quay.io/lib/postgres
+- name: quay.io/ocsci/postgres
   newTag: "16"
-  digest: sha256:18ed53c6978bf519032a4cd648421e56973cc15516e6a0b699770a49051bfb0b
+  digest: sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a

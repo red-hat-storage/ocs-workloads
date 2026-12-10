@@ -24,7 +24,7 @@ spec:
       enableServiceLinks: false
       containers:
       - name: writer
-        image: quay.io/lib/python:3.12-slim
+        image: quay.io/ocsci/python:3.12-slim
         command: ["/bin/bash", "/scripts/write.sh"]
         env:
         - name: POD_NAME

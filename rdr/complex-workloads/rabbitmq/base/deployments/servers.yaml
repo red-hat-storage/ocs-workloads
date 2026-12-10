@@ -27,7 +27,7 @@ spec:
         fsGroupChangePolicy: OnRootMismatch
       containers:
         - name: rabbitmq
-          image: quay.io/lib/rabbitmq:4.1-management
+          image: quay.io/ocsci/rabbitmq:4.1-management
           env:
             - name: RABBITMQ_NODENAME
               value: rabbit@localhost          # stable node name => same data dir after any pod restart/failover

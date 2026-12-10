@@ -23,7 +23,7 @@ spec:
       enableServiceLinks: false
       containers:
         - name: viewer
-          image: quay.io/lib/redis:7.4
+          image: quay.io/ocsci/redis:7.4
           command: ["/bin/bash", "/scripts/viewer.sh"]
           env:
             - name: REDIS_HOST

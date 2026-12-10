@@ -23,7 +23,7 @@ spec:
       enableServiceLinks: false
       containers:
         - name: writer
-          image: quay.io/lib/postgres:16
+          image: quay.io/ocsci/postgres:16
           command: ["/bin/bash", "/scripts/writer.sh"]
           env:
             - {name: MODE, value: insert}
@@ -70,7 +70,7 @@ spec:
       enableServiceLinks: false
       containers:
         - name: updater
-          image: quay.io/lib/postgres:16
+          image: quay.io/ocsci/postgres:16
           command: ["/bin/bash", "/scripts/writer.sh"]
           env:
             - {name: MODE, value: update}

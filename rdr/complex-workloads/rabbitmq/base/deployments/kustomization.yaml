@@ -7,9 +7,9 @@ resources:
 - writers.yaml
 - viewers.yaml
 images:
-- name: quay.io/lib/rabbitmq
+- name: quay.io/ocsci/rabbitmq
   newTag: "4.1-management"
-  digest: sha256:c5239ad28348b428cd59cce5a3cf3f0166790e599570d9420577c54bbc4c4ee9
-- name: quay.io/curl/curl
+  digest: sha256:8544248931ca3c51b79ca06378b4124b567541e700f69ee257f649d53d42eb9b
+- name: quay.io/ocsci/curl
   newTag: "8.11.1"
   digest: sha256:2db4e6a8fd6a0e4d0db5828b2722cf6db15c3005178a4c65588b903e4784ba11

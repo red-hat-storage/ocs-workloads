@@ -27,7 +27,7 @@ spec:
         fsGroupChangePolicy: OnRootMismatch
       containers:
         - name: consumer
-          image: quay.io/curl/curl:8.11.1
+          image: quay.io/ocsci/curl:8.11.1
           command: ["/bin/sh", "/scripts/consumer.sh"]
           env:
             - {name: BACKLOG, value: "5000"}
@@ -73,7 +73,7 @@ spec:
       enableServiceLinks: false
       containers:
         - name: viewer
-          image: quay.io/curl/curl:8.11.1
+          image: quay.io/ocsci/curl:8.11.1
           command: ["/bin/sh", "/scripts/viewer.sh"]
           env:
             - {name: VIEW_INTERVAL, value: "15"}
