@@ -16,4 +16,3 @@ spec:
     requests:
       storage: 512Mi
   storageClassName: san-lungroup1-vm
-  volumeMode: Block
