@@ -1,0 +1,53 @@
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: vm-appset-pull-1
+  namespace: openshift-gitops
+spec:
+  generators:
+  - clusterDecisionResource:
+      configMapRef: acm-placement
+      labelSelector:
+        matchLabels:
+          cluster.open-cluster-management.io/placement: vm-appset-pull-1-placement
+      requeueAfterSeconds: 180
+  template:
+    metadata:
+      annotations:
+        apps.open-cluster-management.io/ocm-managed-cluster: '{{name}}'
+        argocd.argoproj.io/skip-reconcile: 'true'
+      labels:
+        apps.open-cluster-management.io/pull-to-ocm-managed-cluster: 'true'
+        velero.io/exclude-from-backup: 'true'
+      name: vm-appset-pull-1-{{name}}
+    spec:
+      destination:
+        namespace: vm-ns-a471f7e5e0fd4b5f957a8fa5d0410074
+        server: '{{server}}'
+      project: default
+      source:
+        path: mdr-fusion/cnv-workload/vm-resources/vm-workload-1
+        repoURL: https://github.com/red-hat-storage/ocs-workloads.git
+        targetRevision: master
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        syncOptions:
+        - CreateNamespace=true
+        - PruneLast=true
+---
+apiVersion: cluster.open-cluster-management.io/v1beta1
+kind: Placement
+metadata:
+  name: vm-appset-pull-1-placement
+  namespace: openshift-gitops
+spec:
+  predicates:
+  - requiredClusterSelector:
+      labelSelector:
+        matchExpressions:
+        - key: name
+          operator: In
+          values:
+          - mdrfaautoc1
