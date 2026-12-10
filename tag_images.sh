@@ -361,7 +361,7 @@ find rdr -name kustomization.yaml -print0 2>/dev/null | while IFS= read -r -d ''
     yq eval '.images[]? | .name + "|@" + .digest' "$kfile" 2>/dev/null
 done | \
     grep -v "^$" | \
-    grep -vE "quay.io/prometheus|quay.io/lib/|quay.io/curl/|quay.io/nginx/|^apache/kafka\|" | \
+    grep -vE "quay.io/prometheus|quay.io/lib/|quay.io/curl/|quay.io/nginx/" | \
     sort -u | \
 while IFS='|' read -r image srcref; do
     if [[ -n "$image" ]] && ! grep -q "^${image}|" "$temp_file" 2>/dev/null; then

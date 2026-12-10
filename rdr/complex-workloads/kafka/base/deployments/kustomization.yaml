@@ -6,5 +6,6 @@ resources:
 - writers.yaml
 - viewers.yaml
 images:
-- name: apache/kafka
+- name: quay.io/ocsci/kafka
   newTag: "3.9.1"
+  digest: sha256:9bd75d67a967d73c03fc382dc805df244285706dd6000068e45dffed3f490d3b

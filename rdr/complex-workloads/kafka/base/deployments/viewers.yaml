@@ -28,7 +28,7 @@ spec:
         fsGroupChangePolicy: OnRootMismatch
       containers:
         - name: verifier
-          image: apache/kafka:3.9.1
+          image: quay.io/ocsci/kafka:3.9.1
           command: ["/bin/bash", "/scripts/verifier.sh"]
           env:
             - {name: BOOTSTRAP, value: "kafka-0:9092,kafka-1:9092,kafka-2:9092"}
@@ -76,7 +76,7 @@ spec:
         fsGroupChangePolicy: OnRootMismatch
       containers:
         - name: viewer
-          image: apache/kafka:3.9.1
+          image: quay.io/ocsci/kafka:3.9.1
           command: ["/bin/bash", "/scripts/viewer.sh"]
           env:
             - {name: BOOTSTRAP, value: "kafka-0:9092,kafka-1:9092,kafka-2:9092"}

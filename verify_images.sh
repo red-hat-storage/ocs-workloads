@@ -185,7 +185,7 @@ trap 'rm -f "$digest_tmp"' EXIT
     grep -rh "url:.*docker://" rdr/ --include="*.yaml" --include="*.yml" 2>/dev/null | \
         sed 's/.*docker:\/\///g' | sed 's/[[:space:]]*#.*//g' | sed "s/'//g" | sed 's/"//g' | \
         grep '@sha256:' | sed -E 's/@(sha256:[0-9a-f]+)$/|\1/'
-} | grep -v "^$" | grep -vE "quay.io/prometheus|quay.io/lib/|quay.io/curl/|quay.io/nginx/|^apache/kafka\|" | sort -u > "$digest_tmp"
+} | grep -v "^$" | grep -vE "quay.io/prometheus|quay.io/lib/|quay.io/curl/|quay.io/nginx/" | sort -u > "$digest_tmp"
 
 # Names for the existence check
 declare -a images

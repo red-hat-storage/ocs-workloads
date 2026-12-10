@@ -28,7 +28,7 @@ spec:
         fsGroupChangePolicy: OnRootMismatch
       containers:
         - name: producer
-          image: apache/kafka:3.9.1
+          image: quay.io/ocsci/kafka:3.9.1
           command: ["/bin/bash", "/scripts/producer.sh"]
           env:
             - {name: BOOTSTRAP, value: "kafka-0:9092,kafka-1:9092,kafka-2:9092"}
@@ -73,7 +73,7 @@ spec:
         fsGroupChangePolicy: OnRootMismatch
       containers:
         - name: load
-          image: apache/kafka:3.9.1
+          image: quay.io/ocsci/kafka:3.9.1
           command: ["/bin/bash", "/scripts/load.sh"]
           env:
             - {name: BOOTSTRAP, value: "kafka-0:9092,kafka-1:9092,kafka-2:9092"}

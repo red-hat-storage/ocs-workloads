@@ -31,7 +31,7 @@ spec:
         fsGroupChangePolicy: OnRootMismatch
       containers:
         - name: kafka
-          image: apache/kafka:3.9.1
+          image: quay.io/ocsci/kafka:3.9.1
           ports:
             - {name: client, containerPort: 9092}
             - {name: controller, containerPort: 9093}
@@ -107,7 +107,7 @@ spec:
         fsGroupChangePolicy: OnRootMismatch
       containers:
         - name: kafka
-          image: apache/kafka:3.9.1
+          image: quay.io/ocsci/kafka:3.9.1
           ports:
             - {name: client, containerPort: 9092}
             - {name: controller, containerPort: 9093}
@@ -183,7 +183,7 @@ spec:
         fsGroupChangePolicy: OnRootMismatch
       containers:
         - name: kafka
-          image: apache/kafka:3.9.1
+          image: quay.io/ocsci/kafka:3.9.1
           ports:
             - {name: client, containerPort: 9092}
             - {name: controller, containerPort: 9093}

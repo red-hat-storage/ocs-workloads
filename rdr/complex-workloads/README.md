@@ -81,9 +81,13 @@ digest in each `base/deployments/kustomization.yaml` (`images:`):
 `quay.io/lib/postgres:16`, `quay.io/lib/rabbitmq:4.1-management`,
 `quay.io/lib/redis:7.4`, `quay.io/lib/python:3.12-slim`,
 `quay.io/curl/curl:8.11.1`, `quay.io/nginx/nginx-unprivileged:1.27-alpine`,
-and `apache/kafka:3.9.1` (no quay mirror for this version; still Docker Hub).
-These are upstream community images in registries we do not control, so the
-release tagging scripts skip them — the digest pin is what makes them immutable.
+and `quay.io/ocsci/kafka:3.9.1` (mirror of `apache/kafka:3.9.1`, since Apache
+publishes no quay image for this version).
+The `quay.io/lib/*`, `quay.io/curl/*` and `quay.io/nginx/*` images are upstream
+community images in registries we do not control, so the release tagging scripts
+skip them — the digest pin is what makes them immutable. `quay.io/ocsci/kafka`
+is in our own org, so it is re-tagged to `:release-X` like the other `ocsci`
+images.
 
 ## What each workload does and writes
 

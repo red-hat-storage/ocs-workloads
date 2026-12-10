@@ -73,9 +73,10 @@ skipped by `tag_images.sh` / `verify_images.sh`.
 10. **Complex-workloads community images** (`rdr/complex-workloads/`)
    - `quay.io/lib/postgres:16`, `quay.io/lib/rabbitmq:4.1-management`,
      `quay.io/lib/redis:7.4`, `quay.io/lib/python:3.12-slim`,
-     `quay.io/curl/curl:8.11.1`, `quay.io/nginx/nginx-unprivileged:1.27-alpine`,
-     and `apache/kafka:3.9.1` (Docker Hub — no quay mirror for this version).
+     `quay.io/curl/curl:8.11.1`, `quay.io/nginx/nginx-unprivileged:1.27-alpine`.
    - Release: Not required (external, digest-pinned). Skipped by the scripts.
+   - Note: `quay.io/ocsci/kafka:3.9.1` (a mirror of `apache/kafka:3.9.1`) lives in
+     our own org and IS tagged to `:release-X` like the other `ocsci` images.
 
 ---
 
@@ -120,7 +121,7 @@ The `tag_images.sh` and `verify_images.sh` scripts **automatically detect** all 
 1. Scripts read the pinned digests from every kustomize `images:` block (via `yq`)
    and from digest-pinned VM `url:` fields — this is the source of truth.
 2. Exclude external images we don't control (`quay.io/prometheus/*`,
-   `quay.io/lib/*`, `quay.io/curl/*`, `quay.io/nginx/*`, `apache/kafka`).
+   `quay.io/lib/*`, `quay.io/curl/*`, `quay.io/nginx/*`).
 3. `tag_images.sh` copies each `name@sha256:<digest>` to `name:release-X`
    (`skopeo copy --all`, preserving multi-arch), so the release tag is guaranteed
    to match exactly the digest master tested — even if `:latest` has since moved.
@@ -353,7 +354,7 @@ Follow these steps in order:
 
 - **Timing**: Always tag and push container images to Quay BEFORE running the `create_rdr_release.sh` script
 - **Permissions**: Ensure you have push permissions to the Quay repositories
-- **External Images**: `quay.io/prometheus/busybox` and the complex-workloads community images (`quay.io/lib/*`, `quay.io/curl/*`, `quay.io/nginx/*`, `apache/kafka`) are external, digest-pinned, and don't need to be tagged
+- **External Images**: `quay.io/prometheus/busybox` and the complex-workloads community images (`quay.io/lib/*`, `quay.io/curl/*`, `quay.io/nginx/*`) are external, digest-pinned, and don't need to be tagged (`quay.io/ocsci/kafka` is ours and IS tagged)
 - **Verification**: Always verify images exist in Quay before updating YAML files
 - **Consistency**: Use the exact same release tag for all images and the git branch
 - **Digests are the source of truth**: `tag_images.sh` copies from the pinned
