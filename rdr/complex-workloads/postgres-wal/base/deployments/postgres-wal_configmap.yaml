@@ -1,0 +1,114 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pg-scripts
+  labels:
+    appname: postgres-wal_app_1
+    workloadpattern: postgres-wal_io
+data:
+  writer.sh: |
+    #!/bin/bash
+    # Sequence writer. MODE=insert -> append seq rows; MODE=update -> rewrite random rows (page churn).
+    set -u
+    MODE="${MODE:-insert}"
+    INTERVAL="${WRITE_INTERVAL:-0.2}"
+    REPEAT="${PAYLOAD_REPEAT:-32}"          # payload = 32 bytes * REPEAT
+    BATCH="${UPDATE_BATCH:-20}"
+    LOG_EVERY="${LOG_EVERY:-100}"
+    export PGCONNECT_TIMEOUT=5
+    log() { echo "$(date -u +%FT%TZ) [$MODE-writer] $*"; }
+    q() { psql -X -q -v ON_ERROR_STOP=1 -tA "$@"; }
+
+    init_schema() {
+      q <<'SQL'
+    CREATE TABLE IF NOT EXISTS dr_writes (
+      seq        bigint      PRIMARY KEY,
+      writer     text        NOT NULL,
+      payload    text        NOT NULL,
+      checksum   text        NOT NULL,
+      version    int         NOT NULL DEFAULT 0,
+      written_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+      updated_at timestamptz
+    );
+    SQL
+    }
+
+    while true; do
+      until pg_isready -q; do log "waiting for database $PGHOST"; sleep 3; done
+      init_schema >/dev/null 2>&1 || { log "schema init failed, retrying"; sleep 3; continue; }
+      seq=$(q -c "SELECT coalesce(max(seq),0) FROM dr_writes") || { sleep 3; continue; }
+      log "connected; current max seq=$seq"
+      n=0
+      while true; do
+        if [ "$MODE" = "insert" ]; then
+          next=$((seq + 1))
+          if q -c "INSERT INTO dr_writes(seq,writer,payload,checksum)
+                   SELECT $next,'$HOSTNAME',p,md5(p) FROM (SELECT repeat(md5(random()::text),$REPEAT) AS p) s" >/dev/null; then
+            seq=$next
+            [ $((seq % LOG_EVERY)) -eq 0 ] && log "committed seq=$seq"
+          else
+            log "insert seq=$next failed; reconnecting"; sleep 2; break
+          fi
+        else
+          if q -c "UPDATE dr_writes w
+                   SET payload=s.p, checksum=md5(s.p), version=w.version+1, updated_at=clock_timestamp()
+                   FROM (SELECT repeat(md5(random()::text),$REPEAT) AS p) s
+                   WHERE w.seq IN (SELECT floor(random()*m)::bigint+1
+                                   FROM (SELECT coalesce(max(seq),0) AS m FROM dr_writes) x, generate_series(1,$BATCH))" >/dev/null; then
+            n=$((n + 1))
+            [ $((n % LOG_EVERY)) -eq 0 ] && log "update batches=$n"
+          else
+            log "update failed; reconnecting"; sleep 2; break
+          fi
+        fi
+        sleep "$INTERVAL"
+      done
+    done
+  viewer.sh: |
+    #!/bin/bash
+    # Prints one SUMMARY line per cycle; deep checks (checksums, amcheck) every DEEP_EVERY cycles.
+    set -u
+    INTERVAL="${VIEW_INTERVAL:-10}"
+    DEEP_EVERY="${DEEP_EVERY:-30}"
+    SHOW_WAL="${SHOW_WAL:-false}"
+    export PGCONNECT_TIMEOUT=5
+    log() { echo "$(date -u +%FT%TZ) $*"; }
+    q() { psql -X -q -v ON_ERROR_STOP=1 -tA "$@"; }
+    cycle=0
+    while true; do
+      cycle=$((cycle + 1))
+      if ! pg_isready -q; then log "SUMMARY db=DOWN"; sleep "$INTERVAL"; continue; fi
+      row=$(q -c "SELECT count(*), coalesce(min(seq),0), coalesce(max(seq),0),
+                         coalesce(max(seq),0) - coalesce(min(seq),1) + 1 - count(*),
+                         coalesce(to_char(max(written_at) AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'),'-'),
+                         coalesce(round(extract(epoch FROM clock_timestamp()-max(written_at)))::bigint,-1),
+                         coalesce(sum(version),0),
+                         pg_is_in_recovery(),
+                         coalesce((SELECT checksum_failures FROM pg_stat_database WHERE datname=current_database()),0),
+                         pg_size_pretty(pg_database_size(current_database()))
+                  FROM dr_writes" 2>&1)
+      if [ $? -ne 0 ]; then log "SUMMARY db=UP table=not-ready ($row)"; sleep "$INTERVAL"; continue; fi
+      IFS='|' read -r rows minseq maxseq missing lastw age updates recov ckf size <<<"$row"
+      log "SUMMARY rows=$rows min_seq=$minseq max_seq=$maxseq missing=$missing last_write=$lastw age_s=$age updates=$updates in_recovery=$recov checksum_failures=$ckf db_size=\"$size\""
+      if [ "${missing:-0}" -gt 0 ] 2>/dev/null; then
+        gaps=$(q -c "SELECT string_agg(r, ',') FROM (
+                       SELECT (seq+1)||'-'||(nxt-1) AS r FROM (
+                         SELECT seq, lead(seq) OVER (ORDER BY seq) AS nxt FROM dr_writes) t
+                       WHERE nxt > seq + 1 ORDER BY seq LIMIT 20) g")
+        log "GAPS first ranges: $gaps"
+      fi
+      if [ "$SHOW_WAL" = "true" ]; then
+        wal=$(q -c "SELECT CASE WHEN pg_is_in_recovery() THEN 'recovery' ELSE pg_current_wal_lsn()::text END,
+                           (pg_control_checkpoint()).redo_lsn, (pg_control_checkpoint()).checkpoint_time
+                    " 2>&1)
+        log "WAL current_lsn|checkpoint_redo_lsn|checkpoint_time = $wal"
+      fi
+      if [ $((cycle % DEEP_EVERY)) -eq 1 ]; then
+        bad=$(q -c "SELECT count(*) FROM dr_writes WHERE md5(payload) <> checksum" 2>&1)
+        q -c "CREATE EXTENSION IF NOT EXISTS amcheck" >/dev/null 2>&1
+        heap=$(q -c "SELECT count(*) FROM verify_heapam('dr_writes')" 2>&1)
+        idx=$(q -c "SELECT bt_index_check('dr_writes_pkey', true)" >/dev/null 2>&1 && echo ok || echo FAILED)
+        log "DEEPCHECK bad_payload_checksums=$bad heap_corruptions=$heap pkey_index_check=$idx"
+      fi
+      sleep "$INTERVAL"
+    done

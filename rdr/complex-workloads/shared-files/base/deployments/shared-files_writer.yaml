@@ -1,0 +1,60 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    appname: shared-files_app_1
+    workloadpattern: shared-files_io
+    dr.test/role: writer
+  name: shared-files-writer
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      workload: shared-files-writer
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        workload: shared-files-writer
+        appname: shared-files_app_1
+        workloadpattern: shared-files_io
+        dr.test/role: writer
+    spec:
+      enableServiceLinks: false
+      containers:
+      - name: writer
+        image: quay.io/ocsci/python:3.12-slim
+        command: ["/bin/bash", "/scripts/write.sh"]
+        env:
+        - name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: DATA_DIR
+          value: /mnt/shared/data
+        - name: WRITE_INTERVAL
+          value: "5"
+        - name: SMALL_FILES
+          value: "false"
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+          limits:
+            cpu: 250m
+            memory: 256Mi
+        volumeMounts:
+        - name: shared-storage
+          mountPath: /mnt/shared
+        - name: scripts
+          mountPath: /scripts
+      volumes:
+      - name: shared-storage
+        persistentVolumeClaim:
+          claimName: shared-files-pv-claim
+          readOnly: false
+      - name: scripts
+        configMap:
+          name: shared-files-scripts
+          defaultMode: 0755

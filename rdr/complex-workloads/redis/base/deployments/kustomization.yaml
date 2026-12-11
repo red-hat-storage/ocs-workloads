@@ -1,0 +1,12 @@
+resources:
+- redis_configmap.yaml
+- redis_secret.yaml
+- redis_pvc.yaml
+- redis_server.yaml
+- redis_service.yaml
+- redis_writer.yaml
+- redis_viewer.yaml
+images:
+- name: quay.io/ocsci/redis
+  newTag: "7.4"
+  digest: sha256:7b9de80a47dc5e70d744f71aa12663928926405106cc688ebee9540af2ef9f30

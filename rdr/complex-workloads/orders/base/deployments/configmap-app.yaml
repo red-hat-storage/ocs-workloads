@@ -1,0 +1,573 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: orders-app
+  labels:
+    appname: orders_app_1
+    workloadpattern: orders_io
+data:
+  app.py: |
+    #!/usr/bin/env python3
+    """Orders demo app for DR testing (PostgreSQL + Redis + RabbitMQ).
+
+    MODE=api     HTTP API (stateless). POST /api/orders creates an order in PostgreSQL,
+                 publishes it to a RabbitMQ quorum queue and updates Redis counters/cache.
+    MODE=worker  Consumes the queue, marks orders PROCESSED in PostgreSQL, bumps Redis counters,
+                 and re-publishes orders stuck in NEW (reconciler).
+
+    Cross-store DR signals exposed by GET /api/stats:
+      db.missing           order numbers missing inside the DB range (lost commits)
+      db.stuck_new         orders in NEW for >60s (queue lost messages that the DB still has)
+      cache.orphan_msgs    queue held messages for orders the DB no longer has (DB older than queue)
+      cache.dup_msgs       messages for already-processed orders (redelivery / replay)
+      checks.cache_drift   Redis counter vs DB count (Redis restored to a different point in time)
+    """
+    import hashlib
+    import json
+    import logging
+    import os
+    import socket
+    import threading
+    import time
+    from decimal import Decimal
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from urllib.parse import parse_qs, urlparse
+
+    import pika
+    import psycopg
+    import redis
+
+    MODE = os.environ.get("MODE", "api")
+    HOST = socket.gethostname()
+    QUEUE = os.environ.get("QUEUE", "orders")
+    PORT = int(os.environ.get("PORT", "8080"))
+
+    logging.basicConfig(level=logging.INFO, format=f"%(asctime)s [{MODE}] %(levelname)s %(message)s")
+    log = logging.getLogger("orders")
+    logging.getLogger("pika").setLevel(logging.CRITICAL)
+
+    SCHEMA = """
+    CREATE TABLE IF NOT EXISTS orders (
+      order_no     bigint        PRIMARY KEY,
+      customer     text          NOT NULL,
+      amount       numeric(12,2) NOT NULL,
+      status       text          NOT NULL DEFAULT 'NEW',
+      checksum     text          NOT NULL,
+      created_at   timestamptz   NOT NULL DEFAULT clock_timestamp(),
+      processed_at timestamptz,
+      processed_by text
+    );
+    CREATE INDEX IF NOT EXISTS orders_status_idx ON orders (status);
+    """
+
+    rds = redis.Redis(
+        host=os.environ.get("REDIS_HOST", "orders-redis"),
+        password=os.environ.get("REDIS_PASSWORD") or None,
+        socket_timeout=3,
+        socket_connect_timeout=3,
+        decode_responses=True,
+    )
+
+
+    def pg_connect():
+        # host/user/password/dbname come from the standard PG* environment variables
+        return psycopg.connect(connect_timeout=5, application_name=f"orders-{MODE}")
+
+
+    def rmq_params():
+        return pika.ConnectionParameters(
+            host=os.environ.get("RABBITMQ_HOST", "orders-rabbitmq"),
+            credentials=pika.PlainCredentials(os.environ["RABBITMQ_USER"], os.environ["RABBITMQ_PASS"]),
+            heartbeat=60,
+            blocked_connection_timeout=30,
+            socket_timeout=5,
+            connection_attempts=1,
+        )
+
+
+    def declare_queue(ch):
+        return ch.queue_declare(queue=QUEUE, durable=True, arguments={"x-queue-type": "quorum"})
+
+
+    def checksum(order_no, customer, amount):
+        return hashlib.md5(f"{order_no}|{customer}|{amount}".encode()).hexdigest()
+
+
+    def ensure_schema():
+        while True:
+            try:
+                with pg_connect() as conn:
+                    conn.execute(SCHEMA)
+                log.info("schema ready")
+                return
+            except Exception as exc:  # noqa: BLE001
+                log.warning("waiting for database: %s", exc)
+                time.sleep(3)
+
+
+    def err(exc):
+        return f"{type(exc).__name__}: {exc}"[:300]
+
+
+    def redis_safe(fn, *args, **kwargs):
+        """Cache is best effort: a Redis outage must not fail the order."""
+        try:
+            return fn(*args, **kwargs)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("redis error: %s", err(exc))
+            return None
+
+
+    # --------------------------------------------------------------------------- API
+    class Resources:
+        """One write connection, one read connection and one AMQP channel, each guarded by a lock."""
+
+        def __init__(self):
+            self.w_lock, self.r_lock, self.mq_lock = threading.Lock(), threading.Lock(), threading.Lock()
+            self._w = self._r = None
+            self._mq_conn = self._mq_ch = None
+            self.schema_ready = threading.Event()
+
+        def pg(self, which):
+            conn = getattr(self, which)
+            if conn is None or conn.closed or conn.broken:
+                conn = pg_connect()
+                setattr(self, which, conn)
+            return conn
+
+        def reset_pg(self, which):
+            conn = getattr(self, which)
+            setattr(self, which, None)
+            try:
+                if conn is not None:
+                    conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+        def channel(self):
+            if self._mq_ch is None or not self._mq_ch.is_open or not self._mq_conn.is_open:
+                self.reset_mq()
+                self._mq_conn = pika.BlockingConnection(rmq_params())
+                self._mq_ch = self._mq_conn.channel()
+                self._mq_ch.confirm_delivery()
+                declare_queue(self._mq_ch)
+            return self._mq_ch
+
+        def reset_mq(self):
+            conn, self._mq_conn, self._mq_ch = self._mq_conn, None, None
+            try:
+                if conn is not None and conn.is_open:
+                    conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+        def publish(self, order_no):
+            body = json.dumps({"order_no": order_no, "ts": time.time()}).encode()
+            props = pika.BasicProperties(delivery_mode=2, content_type="application/json")
+            with self.mq_lock:
+                for attempt in (1, 2):
+                    try:
+                        self.channel().basic_publish("", QUEUE, body, props, mandatory=True)
+                        return
+                    except Exception:  # noqa: BLE001
+                        self.reset_mq()
+                        if attempt == 2:
+                            raise
+
+        def queue_depth(self):
+            with self.mq_lock:
+                try:
+                    return declare_queue(self.channel()).method.message_count
+                except Exception:
+                    self.reset_mq()
+                    raise
+
+
+    RES = Resources()
+
+
+    def create_order(data):
+        order_no = int(data["order_no"])
+        customer = str(data.get("customer", "anonymous"))[:64]
+        amount = Decimal(str(data.get("amount", "0"))).quantize(Decimal("0.01"))
+        cs = checksum(order_no, customer, amount)
+        with RES.w_lock:
+            try:
+                conn = RES.pg("_w")
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "INSERT INTO orders (order_no, customer, amount, checksum) VALUES (%s, %s, %s, %s) "
+                        "ON CONFLICT (order_no) DO NOTHING RETURNING order_no",
+                        (order_no, customer, amount, cs),
+                    )
+                    inserted = cur.fetchone() is not None
+                    if inserted:
+                        status = "NEW"
+                    else:
+                        cur.execute("SELECT status FROM orders WHERE order_no = %s", (order_no,))
+                        status = cur.fetchone()[0]
+                conn.commit()
+            except Exception:
+                RES.reset_pg("_w")
+                raise
+        if status == "NEW":  # (re)publish so a retried request never leaves an order without a message
+            RES.publish(order_no)
+        if inserted:
+            pipe = rds.pipeline()
+            pipe.incr("orders:created")
+            pipe.set("orders:last_order_no", order_no)
+            pipe.setex(f"order:{order_no}", 3600, json.dumps({"customer": customer, "amount": str(amount)}))
+            redis_safe(pipe.execute)
+        return {"order_no": order_no, "created": inserted, "status": status}
+
+
+    STATS_SQL = """
+    SELECT count(*),
+           coalesce(min(order_no), 0),
+           coalesce(max(order_no), 0),
+           count(*) FILTER (WHERE status = 'NEW'),
+           count(*) FILTER (WHERE status = 'PROCESSED'),
+           count(*) FILTER (WHERE status = 'NEW' AND created_at < clock_timestamp() - interval '60 seconds'),
+           max(created_at),
+           extract(epoch FROM clock_timestamp() - max(created_at))::float8,
+           pg_is_in_recovery()
+    FROM orders
+    """
+
+
+    def to_int(v):
+        try:
+            return int(v)
+        except (TypeError, ValueError):
+            return None
+
+
+    def get_stats(full=False):
+        out = {"time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "api_host": HOST,
+               "db": {}, "cache": {}, "queue": {}, "checks": []}
+        try:
+            with RES.r_lock:
+                conn = RES.pg("_r")
+                try:
+                    with conn.cursor() as cur:
+                        cur.execute(STATS_SQL)
+                        total, mn, mx, new, processed, stuck, last, age, recov = cur.fetchone()
+                        bad = None
+                        if full:
+                            cur.execute("SELECT count(*) FROM orders WHERE "
+                                        "md5(order_no::text || '|' || customer || '|' || amount::text) <> checksum")
+                            bad = cur.fetchone()[0]
+                    conn.rollback()
+                except Exception:
+                    RES.reset_pg("_r")
+                    raise
+            missing = (mx - mn + 1 - total) if total else 0
+            out["db"] = {"status": "ok", "total": total, "min_order_no": mn, "max_order_no": mx,
+                         "missing": missing, "new": new, "processed": processed, "stuck_new": stuck,
+                         "last_created_at": last.isoformat() if last else None,
+                         "secs_since_last": round(age, 1) if age is not None else None,
+                         "in_recovery": recov, "bad_checksums": bad}
+            if missing:
+                out["checks"].append(f"{missing} order numbers missing from DB range {mn}..{mx}")
+            if stuck:
+                out["checks"].append(f"{stuck} orders stuck in NEW > 60s (queue message lost or worker down)")
+            if bad:
+                out["checks"].append(f"{bad} orders fail checksum (data corruption)")
+        except Exception as exc:  # noqa: BLE001
+            out["db"] = {"status": "error", "error": err(exc)}
+            out["checks"].append("database unreachable")
+
+        keys = ["orders:created", "orders:processed", "orders:last_order_no",
+                "orders:orphan_msgs", "orders:dup_msgs", "orders:republished"]
+        try:
+            vals = rds.mget(keys)
+            c = {k.split(":", 1)[1]: to_int(v) or 0 for k, v in zip(keys, vals)}
+            c["status"] = "ok"
+            out["cache"] = c
+            if out["db"].get("status") == "ok":
+                drift = c["created"] - out["db"]["total"]
+                out["cache"]["drift_vs_db"] = drift
+                if drift:
+                    out["checks"].append(f"cache_drift: redis created counter differs from DB count by {drift}")
+            if c["orphan_msgs"]:
+                out["checks"].append(f"{c['orphan_msgs']} queue messages referenced orders missing in DB")
+        except Exception as exc:  # noqa: BLE001
+            out["cache"] = {"status": "error", "error": err(exc)}
+            out["checks"].append("redis unreachable")
+
+        try:
+            out["queue"] = {"status": "ok", "name": QUEUE, "depth": RES.queue_depth()}
+        except Exception as exc:  # noqa: BLE001
+            out["queue"] = {"status": "error", "error": err(exc)}
+            out["checks"].append("rabbitmq unreachable")
+        return out
+
+
+    def latest(n):
+        with RES.r_lock:
+            conn = RES.pg("_r")
+            try:
+                with conn.cursor() as cur:
+                    cur.execute("SELECT order_no, customer, amount, status, created_at, processed_at, processed_by "
+                                "FROM orders ORDER BY order_no DESC LIMIT %s", (n,))
+                    cols = [d.name for d in cur.description]
+                    rows = [dict(zip(cols, r)) for r in cur.fetchall()]
+                conn.rollback()
+                return rows
+            except Exception:
+                RES.reset_pg("_r")
+                raise
+
+
+    def health():
+        res = {"schema": RES.schema_ready.is_set()}
+        try:
+            with RES.r_lock:
+                conn = RES.pg("_r")
+                try:
+                    conn.execute("SELECT 1")
+                    conn.rollback()
+                except Exception:
+                    RES.reset_pg("_r")
+                    raise
+            res["db"] = "ok"
+        except Exception as exc:  # noqa: BLE001
+            res["db"] = err(exc)
+        try:
+            RES.queue_depth()
+            res["mq"] = "ok"
+        except Exception as exc:  # noqa: BLE001
+            res["mq"] = err(exc)
+        res["redis"] = "ok" if redis_safe(rds.ping) else "down"   # informational only
+        ok = res["schema"] and res["db"] == "ok" and res["mq"] == "ok"
+        return ok, res
+
+
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "orders-api"
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, fmt, *args):  # keep logs quiet
+            pass
+
+        def send_json(self, code, obj):
+            body = json.dumps(obj, default=str).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):  # noqa: N802
+            url = urlparse(self.path)
+            qs = parse_qs(url.query)
+            try:
+                if url.path == "/healthz":
+                    ok, res = health()
+                    self.send_json(200 if ok else 503, res)
+                elif url.path == "/api/stats":
+                    self.send_json(200, get_stats(full=qs.get("full", ["0"])[0] == "1"))
+                elif url.path == "/api/orders/latest":
+                    n = max(1, min(200, int(qs.get("n", ["20"])[0])))
+                    self.send_json(200, latest(n))
+                else:
+                    self.send_json(404, {"error": "not found"})
+            except Exception as exc:  # noqa: BLE001
+                self.send_json(503, {"error": err(exc)})
+
+        def do_POST(self):  # noqa: N802
+            if urlparse(self.path).path != "/api/orders":
+                self.send_json(404, {"error": "not found"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                data = json.loads(self.rfile.read(length) or b"{}")
+            except Exception as exc:  # noqa: BLE001
+                self.send_json(400, {"error": f"bad request: {exc}"})
+                return
+            if not RES.schema_ready.is_set():
+                self.send_json(503, {"error": "schema not ready"})
+                return
+            try:
+                res = create_order(data)
+                self.send_json(201 if res["created"] else 200, res)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("create order %s failed: %s", data.get("order_no"), err(exc))
+                self.send_json(503, {"error": err(exc)})
+
+
+    def run_api():
+        def init():
+            ensure_schema()
+            RES.schema_ready.set()
+
+        threading.Thread(target=init, daemon=True).start()
+        server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+        server.daemon_threads = True
+        log.info("listening on :%d", PORT)
+        server.serve_forever()
+
+
+    # ------------------------------------------------------------------------ worker
+    def process(conn, order_no):
+        with conn.cursor() as cur:
+            cur.execute("UPDATE orders SET status = 'PROCESSED', processed_at = clock_timestamp(), processed_by = %s "
+                        "WHERE order_no = %s AND status = 'NEW' RETURNING order_no", (HOST, order_no))
+            if cur.fetchone():
+                result = "processed"
+            else:
+                cur.execute("SELECT 1 FROM orders WHERE order_no = %s", (order_no,))
+                result = "duplicate" if cur.fetchone() else "orphan"
+        conn.commit()
+        return result
+
+
+    def reconciler():
+        interval = int(os.environ.get("RECONCILE_INTERVAL_S", "60"))
+        age = int(os.environ.get("RECONCILE_AGE_S", "120"))
+        if interval <= 0:
+            log.info("reconciler disabled")
+            return
+        while True:
+            time.sleep(interval)
+            try:
+                with pg_connect() as conn:
+                    rows = conn.execute(
+                        "SELECT order_no FROM orders WHERE status = 'NEW' "
+                        "AND created_at < clock_timestamp() - %s * interval '1 second' ORDER BY order_no LIMIT 1000",
+                        (age,)).fetchall()
+                if not rows:
+                    continue
+                mq = pika.BlockingConnection(rmq_params())
+                try:
+                    ch = mq.channel()
+                    ch.confirm_delivery()
+                    declare_queue(ch)
+                    props = pika.BasicProperties(delivery_mode=2, content_type="application/json")
+                    for (order_no,) in rows:
+                        ch.basic_publish("", QUEUE, json.dumps({"order_no": order_no, "republished": True}).encode(),
+                                         props, mandatory=True)
+                finally:
+                    mq.close()
+                redis_safe(rds.incrby, "orders:republished", len(rows))
+                log.warning("reconciler re-published %d orders stuck in NEW (first %s, last %s)",
+                            len(rows), rows[0][0], rows[-1][0])
+            except Exception as exc:  # noqa: BLE001
+                log.warning("reconciler error: %s", exc)
+
+
+    def run_worker():
+        ensure_schema()
+        threading.Thread(target=reconciler, daemon=True).start()
+        delay = float(os.environ.get("PROCESS_DELAY_MS", "100")) / 1000.0
+        prefetch = int(os.environ.get("PREFETCH", "20"))
+        counters = {"processed": 0, "duplicate": 0, "orphan": 0}
+        redis_key = {"processed": "orders:processed", "duplicate": "orders:dup_msgs", "orphan": "orders:orphan_msgs"}
+        conn = None
+        while True:
+            mq = None
+            try:
+                mq = pika.BlockingConnection(rmq_params())
+                ch = mq.channel()
+                declare_queue(ch)
+                ch.basic_qos(prefetch_count=prefetch)
+                log.info("consuming from queue %s", QUEUE)
+                for method, _props, body in ch.consume(QUEUE, inactivity_timeout=5):
+                    if method is None:
+                        continue
+                    try:
+                        order_no = int(json.loads(body)["order_no"])
+                    except Exception:  # noqa: BLE001
+                        log.warning("dropping malformed message: %r", body[:100])
+                        ch.basic_ack(method.delivery_tag)
+                        continue
+                    if conn is None or conn.closed or conn.broken:
+                        conn = pg_connect()
+                    try:
+                        result = process(conn, order_no)
+                    except Exception:
+                        try:
+                            conn.close()
+                        except Exception:  # noqa: BLE001
+                            pass
+                        conn = None
+                        raise  # message stays unacked -> redelivered after reconnect
+                    ch.basic_ack(method.delivery_tag)
+                    counters[result] += 1
+                    redis_safe(rds.incr, redis_key[result])
+                    if result == "orphan" and counters["orphan"] <= 50:
+                        log.warning("ORPHAN message for order %s: not in database", order_no)
+                    if sum(counters.values()) % 500 == 0:
+                        log.info("worker counters %s", counters)
+                    if delay:
+                        time.sleep(delay)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("worker loop error: %s; reconnecting in 3s", exc)
+                time.sleep(3)
+            finally:
+                try:
+                    if mq is not None and mq.is_open:
+                        mq.close()
+                except Exception:  # noqa: BLE001
+                    pass
+
+
+    if __name__ == "__main__":
+        if MODE == "worker":
+            run_worker()
+        else:
+            run_api()
+
+  loadgen.sh: |
+    #!/bin/sh
+    # Creates orders 1,2,3... through the API. Resumes after the highest order number in the DB.
+    # Retries the SAME order number until the API accepts it, so the writer itself never creates gaps.
+    API="${API_URL:-http://orders-api:8080}"
+    INTERVAL="${WRITE_INTERVAL:-0.2}"
+    LOG_EVERY="${LOG_EVERY:-250}"
+    log() { echo "$(date -u +%FT%TZ) [loadgen] $*"; }
+
+    until curl -sf -m 5 "$API/healthz" >/dev/null; do log "waiting for API $API"; sleep 3; done
+    while true; do
+      n=$(curl -sf -m 10 "$API/api/stats" | grep -o '"max_order_no": *[0-9]*' | grep -o '[0-9]*$')
+      [ -n "$n" ] && break
+      log "waiting for stats"; sleep 3
+    done
+    log "resuming after order_no=$n"
+    while true; do
+      n=$((n + 1))
+      amount=$(awk -v s="$n" 'BEGIN { srand(s); printf "%.2f", 1 + rand() * 499 }')
+      body="{\"order_no\":$n,\"customer\":\"cust-$((n % 97))\",\"amount\":$amount}"
+      until code=$(curl -s -o /dev/null -w '%{http_code}' -m 10 -H 'content-type: application/json' \
+                     -X POST -d "$body" "$API/api/orders"); [ "$code" = "201" ] || [ "$code" = "200" ]; do
+        log "order $n not accepted (http $code); retrying"; sleep 2
+      done
+      [ $((n % LOG_EVERY)) -eq 0 ] && log "created order_no=$n"
+      sleep "$INTERVAL"
+    done
+
+  requirements.txt: |
+    psycopg[binary]==3.2.*
+    redis==5.*
+    pika==1.3.*
+
+  viewer.sh: |
+    #!/bin/sh
+    # Logs a SUMMARY line from /api/stats; every DEEP_EVERY cycles runs the full checksum scan.
+    API="${API_URL:-http://orders-api:8080}"
+    INTERVAL="${VIEW_INTERVAL:-10}"
+    DEEP_EVERY="${DEEP_EVERY:-30}"
+    log() { echo "$(date -u +%FT%TZ) $*"; }
+    j() { echo "$S" | grep -o "\"$1\": *[^,}]*" | head -1 | sed 's/^[^:]*: *//; s/"//g'; }
+    i=0
+    while true; do
+      i=$((i + 1))
+      full=0; [ $((i % DEEP_EVERY)) -eq 1 ] && full=1
+      S=$(curl -sf -m 60 "$API/api/stats?full=$full")
+      if [ -z "$S" ]; then log "SUMMARY api=DOWN"; sleep "$INTERVAL"; continue; fi
+      log "SUMMARY orders=$(j total) max_order_no=$(j max_order_no) missing=$(j missing) new=$(j new) stuck_new=$(j stuck_new) processed=$(j processed) last_order_age_s=$(j secs_since_last) queue_depth=$(j depth) redis_created=$(j created) cache_drift=$(j drift_vs_db) orphan_msgs=$(j orphan_msgs) dup_msgs=$(j dup_msgs) republished=$(j republished) bad_checksums=$(j bad_checksums)"
+      checks=$(echo "$S" | grep -o '"checks": *\[[^]]*\]' | sed 's/^"checks": *//')
+      [ "$checks" != "[]" ] && log "CHECKS $checks"
+      sleep "$INTERVAL"
+    done

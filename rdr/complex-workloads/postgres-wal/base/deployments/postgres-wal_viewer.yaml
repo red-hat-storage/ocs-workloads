@@ -1,0 +1,45 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pgwal-viewer
+  labels:
+    appname: postgres-wal_app_1
+    workloadpattern: postgres-wal_io
+    app.kubernetes.io/part-of: dr-test
+    app.kubernetes.io/name: pgwal-viewer
+    dr.test/role: viewer
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: pgwal-viewer
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: dr-test
+        app.kubernetes.io/name: pgwal-viewer
+        dr.test/role: viewer
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: viewer
+          image: quay.io/ocsci/postgres:16
+          command: ["/bin/bash", "/scripts/viewer.sh"]
+          env:
+            - {name: VIEW_INTERVAL, value: "10"}
+            - {name: SHOW_WAL, value: "true"}
+            - {name: PGHOST, value: pgwal}
+            - name: PGUSER
+              valueFrom: {secretKeyRef: {name: postgres-credentials, key: POSTGRES_USER}}
+            - name: PGPASSWORD
+              valueFrom: {secretKeyRef: {name: postgres-credentials, key: POSTGRES_PASSWORD}}
+            - name: PGDATABASE
+              valueFrom: {secretKeyRef: {name: postgres-credentials, key: POSTGRES_DB}}
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {memory: 256Mi}
+          volumeMounts:
+            - {name: scripts, mountPath: /scripts}
+      volumes:
+        - name: scripts
+          configMap: {name: pg-scripts}

@@ -1,0 +1,65 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres
+  labels:
+    appname: postgres_app_1
+    workloadpattern: postgres_io
+    dr.test/role: server
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate          # RWO volume: never run two pods at once
+  selector:
+    matchLabels:
+      workload: postgres
+  template:
+    metadata:
+      labels:
+        workload: postgres
+        dr.test/role: server
+    spec:
+      enableServiceLinks: false
+      securityContext:
+        fsGroup: 999
+        fsGroupChangePolicy: OnRootMismatch
+      containers:
+        - name: postgres
+          image: quay.io/ocsci/postgres:16
+          args: ["-c", "shared_buffers=256MB", "-c", "max_connections=100"]
+          envFrom:
+            - secretRef:
+                name: postgres-credentials
+          env:
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata      # sub-dir avoids lost+found on the RBD fs
+            - name: POSTGRES_INITDB_ARGS
+              value: "--data-checksums"                   # detect on-disk corruption after failover
+          ports:
+            - name: postgres
+              containerPort: 5432
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "pg_isready -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
+            initialDelaySeconds: 30
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 12
+          livenessProbe:
+            exec:
+              command: ["sh", "-c", "pg_isready -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
+            initialDelaySeconds: 120                      # crash recovery after failover is slow
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 6
+          resources:
+            requests: {cpu: 250m, memory: 512Mi}
+            limits: {cpu: "1", memory: 1Gi}
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: postgres-data
+            readOnly: false

@@ -1,0 +1,51 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis-writer
+  labels:
+    appname: redis_app_1
+    workloadpattern: redis_io
+    dr.test/role: writer
+    app.kubernetes.io/part-of: dr-test
+    app.kubernetes.io/name: redis-writer
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: redis-writer
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: dr-test
+        app.kubernetes.io/name: redis-writer
+        dr.test/role: writer
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: writer
+          image: quay.io/ocsci/redis:7.4
+          command: ["/bin/bash", "/scripts/writer.sh"]
+          env:
+            - name: REDIS_HOST
+              value: redis
+            - name: WRITE_INTERVAL
+              value: "0.05"   # ~20 transactions/s
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: redis-credentials
+                  key: REDIS_PASSWORD
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+            limits:
+              cpu: 250m
+              memory: 128Mi
+          volumeMounts:
+            - name: scripts
+              mountPath: /scripts
+      volumes:
+        - name: scripts
+          configMap:
+            name: redis-scripts

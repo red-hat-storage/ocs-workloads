@@ -1,0 +1,110 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kafka-scripts
+  labels:
+    appname: kafka_app_1
+    workloadpattern: kafka_io
+data:
+  common.sh: |
+    K=/opt/kafka/bin
+    BS="${BOOTSTRAP}"
+    TOPIC="${TOPIC:-dr-test}"
+    log() { echo "$(date -u +%FT%TZ) [$ROLE] $*"; }
+    create_topic() {  # name partitions extra-config...
+      local t=$1 p=$2; shift 2
+      until $K/kafka-topics.sh --bootstrap-server "$BS" --create --if-not-exists --topic "$t" \
+              --partitions "$p" --replication-factor 3 --config min.insync.replicas=2 "$@" >/dev/null 2>&1; do
+        log "waiting for cluster to create topic $t"; sleep 5
+      done
+    }
+    end_offset() { $K/kafka-get-offsets.sh --bootstrap-server "$BS" --topic "$1" --time -1 2>/dev/null | awk -F: '{s+=$3} END{if (NR) print s}'; }
+    last_record() {  # prints value of the last record in partition 0 of topic $1 (or nothing)
+      local end; end=$(end_offset "$1")
+      [ -z "$end" ] && return 1
+      [ "$end" -eq 0 ] && { echo "0|0|-"; return 0; }
+      $K/kafka-console-consumer.sh --bootstrap-server "$BS" --topic "$1" --partition 0 \
+          --offset $((end - 1)) --max-messages 1 --timeout-ms 30000 2>/dev/null
+    }
+  producer.sh: |
+    #!/bin/bash
+    # Sequence producer: one partition, acks=all, idempotent, never drops a record (infinite delivery timeout).
+    ROLE=producer; source /scripts/common.sh
+    INTERVAL="${WRITE_INTERVAL:-0.1}"; LOG_EVERY="${LOG_EVERY:-500}"
+    create_topic "$TOPIC" 1
+    while true; do
+      rec=$(last_record "$TOPIC")
+      seq=${rec%%|*}
+      if ! [[ "$seq" =~ ^[0-9]+$ ]]; then log "cannot read last record yet ($rec)"; sleep 5; continue; fi
+      log "resuming after seq=$seq"
+      ( s=$seq
+        while true; do
+          s=$((s + 1))
+          echo "$s|$(date +%s)|$HOSTNAME" || exit 0
+          [ $((s % LOG_EVERY)) -eq 0 ] && log "produced seq=$s" >&2
+          sleep "$INTERVAL"
+        done
+      ) | $K/kafka-console-producer.sh --bootstrap-server "$BS" --topic "$TOPIC" \
+            --producer-property acks=all \
+            --producer-property enable.idempotence=true \
+            --producer-property delivery.timeout.ms=2147483647 \
+            --producer-property max.block.ms=2147483647 \
+            --producer-property linger.ms=5
+      log "producer exited; restarting in 5s"; sleep 5
+    done
+  load.sh: |
+    #!/bin/bash
+    # Bulk load on a 6-partition topic to generate high write churn on all three broker PVCs.
+    ROLE=load; source /scripts/common.sh
+    create_topic dr-load 6 --config retention.bytes=536870912 --config segment.bytes=67108864 --config retention.ms=21600000
+    while true; do
+      log "starting perf producer: ${LOAD_MSGS_PER_SEC:-200} msg/s x ${RECORD_SIZE:-1024} bytes"
+      $K/kafka-producer-perf-test.sh --topic dr-load --num-records 1000000000000 \
+          --record-size "${RECORD_SIZE:-1024}" --throughput "${LOAD_MSGS_PER_SEC:-200}" \
+          --producer-props bootstrap.servers="$BS" acks=all linger.ms=20 2>&1 | grep -v '^$'
+      log "perf producer exited; restarting in 5s"; sleep 5
+    done
+  verifier.sh: |
+    #!/bin/bash
+    # Consumer group 'dr-verifier' reads dr-test in order and checks seq continuity.
+    # State (last_seq gaps replayed) is kept on its own RBD PVC -> another cross-volume consistency check.
+    ROLE=verifier; source /scripts/common.sh
+    STATE=/state/verifier.state; LOG_EVERY="${LOG_EVERY:-500}"
+    touch "$STATE"
+    create_topic "$TOPIC" 1
+    while true; do
+      $K/kafka-console-consumer.sh --bootstrap-server "$BS" --topic "$TOPIC" --group dr-verifier \
+          --from-beginning --consumer-property auto.commit.interval.ms=1000 2>/dev/null |
+      awk -F'|' -v state="$STATE" -v every="$LOG_EVERY" '
+        BEGIN { last=0; gaps=0; dup=0; n=0
+                if ((getline line < state) > 0) { split(line, a, " "); last=a[1]+0; gaps=a[2]+0; dup=a[3]+0 }
+                close(state)
+                print "resume last_seq=" last " gaps=" gaps " replayed=" dup; fflush() }
+        $1 ~ /^[0-9]+$/ {
+                s=$1+0; n++
+                if (s <= last) { dup++ }
+                else { if (s > last + 1) { gaps += s - last - 1; print "GAP expected=" last+1 " got=" s " missing=" s-last-1 }
+                       last = s }
+                print last, gaps, dup > state; close(state)
+                if (n % every == 0) print "verified last_seq=" last " gaps=" gaps " replayed=" dup
+                fflush() }'
+      log "consumer exited; restarting in 5s"; sleep 5
+    done
+  viewer.sh: |
+    #!/bin/bash
+    # Periodic SUMMARY: end offsets, last record, ISR, verifier lag, KRaft quorum.
+    ROLE=viewer; source /scripts/common.sh
+    INTERVAL="${VIEW_INTERVAL:-30}"
+    while true; do
+      end=$(end_offset "$TOPIC"); load=$(end_offset dr-load)
+      rec=$(last_record "$TOPIC" 2>/dev/null); seq=$(echo "$rec" | cut -d'|' -f1); ts=$(echo "$rec" | cut -d'|' -f2)
+      age=-1; [[ "$ts" =~ ^[0-9]+$ ]] && [ "$ts" -gt 0 ] && age=$(( $(date +%s) - ts ))
+      desc=$($K/kafka-topics.sh --bootstrap-server "$BS" --describe --topic "$TOPIC" 2>/dev/null | grep 'Partition: 0')
+      leader=$(echo "$desc" | awk '{for(i=1;i<=NF;i++) if($i=="Leader:") print $(i+1)}')
+      isr=$(echo "$desc" | awk '{for(i=1;i<=NF;i++) if($i=="Isr:") print $(i+1)}')
+      lag=$($K/kafka-consumer-groups.sh --bootstrap-server "$BS" --describe --group dr-verifier 2>/dev/null | awk -v t="$TOPIC" '$2==t {print $6}')
+      quorum=$($K/kafka-metadata-quorum.sh --bootstrap-server "$BS" describe --status 2>/dev/null | awk -F': *' '/LeaderId|HighWatermark|CurrentVoters/ {printf "%s=%s ", $1, $2}')
+      log "SUMMARY end_offset=${end:-?} last_seq=${seq:-?} last_msg_age_s=$age leader=${leader:-?} isr=${isr:-?} verifier_lag=${lag:-?} dr_load_records=${load:-?}"
+      log "QUORUM $quorum"
+      sleep "$INTERVAL"
+    done

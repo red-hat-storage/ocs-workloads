@@ -1,0 +1,13 @@
+resources:
+- postgres-wal_secret.yaml
+- postgres-wal_configmap.yaml
+- postgres-wal_pvc.yaml
+- postgres-wal_server.yaml
+- postgres-wal_service.yaml
+- postgres-wal_writers.yaml
+- postgres-wal_viewer.yaml
+
+images:
+- name: quay.io/ocsci/postgres
+  newTag: "16"
+  digest: sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a

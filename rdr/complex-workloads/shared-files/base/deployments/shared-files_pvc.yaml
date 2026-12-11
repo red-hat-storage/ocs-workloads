@@ -1,0 +1,15 @@
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: shared-files-pv-claim
+  labels:
+    appname: shared-files_app_1
+    workloadpattern: shared-files_io_pvc
+spec:
+  accessModes:
+  - ReadWriteMany
+  storageClassName: ocs-storagecluster-cephfs
+  resources:
+    requests:
+      storage: 94Gi

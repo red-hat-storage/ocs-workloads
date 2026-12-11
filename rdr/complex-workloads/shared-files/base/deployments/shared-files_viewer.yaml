@@ -1,0 +1,54 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    appname: shared-files_app_1
+    workloadpattern: shared-files_io
+    dr.test/role: viewer
+  name: shared-files-viewer
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      workload: shared-files-viewer
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        workload: shared-files-viewer
+        appname: shared-files_app_1
+        workloadpattern: shared-files_io
+        dr.test/role: viewer
+    spec:
+      enableServiceLinks: false
+      containers:
+      - name: viewer
+        image: quay.io/ocsci/python:3.12-slim
+        command: ["/bin/bash", "/scripts/view.sh"]
+        env:
+        - name: DATA_DIR
+          value: /mnt/shared/data
+        - name: VIEW_INTERVAL
+          value: "30"
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+          limits:
+            cpu: 250m
+            memory: 256Mi
+        volumeMounts:
+        - name: shared-storage
+          mountPath: /mnt/shared
+        - name: scripts
+          mountPath: /scripts
+      volumes:
+      - name: shared-storage
+        persistentVolumeClaim:
+          claimName: shared-files-pv-claim
+          readOnly: false
+      - name: scripts
+        configMap:
+          name: shared-files-scripts
+          defaultMode: 0755

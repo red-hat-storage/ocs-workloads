@@ -1,0 +1,57 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: redis-scripts
+  labels:
+    appname: redis_app_1
+    workloadpattern: redis_io
+data:
+  writer.sh: |
+    #!/bin/bash
+    set -u
+    INTERVAL="${WRITE_INTERVAL:-0.1}"; LOG_EVERY="${LOG_EVERY:-500}"
+    BLOB_BYTES="${BLOB_BYTES:-768}"; BLOB_KEYS="${BLOB_KEYS:-1000}"
+    log() { echo "$(date -u +%FT%TZ) [writer] $*"; }
+    R() { redis-cli -h "${REDIS_HOST:-redis}" --no-auth-warning -a "$REDIS_PASSWORD" "$@"; }
+    while true; do
+      until [ "$(R ping 2>/dev/null)" = "PONG" ]; do log "waiting for redis"; sleep 2; done
+      seq=$(R GET dr:last_seq 2>/dev/null)
+      [[ "$seq" =~ ^[0-9]+$ ]] || seq=$(R LLEN dr:log 2>/dev/null)
+      [[ "$seq" =~ ^[0-9]+$ ]] || seq=0
+      log "resuming after seq=$seq"
+      while true; do
+        next=$((seq + 1))
+        blob=$(head -c "$BLOB_BYTES" /dev/urandom | base64 -w0)
+        out=$(printf 'MULTI\nRPUSH dr:log %s|%s\nSET dr:last_seq %s\nSET dr:blob:%s %s\nEXEC\n' \
+                "$next" "$(date +%s%3N)" "$next" "$((next % BLOB_KEYS))" "$blob" | R 2>&1)
+        if [ "$(grep -c QUEUED <<<"$out")" -eq 3 ] && ! grep -qE 'ERR|EXECABORT|LOADING|Could not connect' <<<"$out"; then
+          seq=$next
+          [ $((seq % LOG_EVERY)) -eq 0 ] && log "committed seq=$seq"
+        else
+          log "write seq=$next failed: $(echo "$out" | tr '\n' ' ' | cut -c1-200)"; sleep 2; break
+        fi
+        sleep "$INTERVAL"
+      done
+    done
+  viewer.sh: |
+    #!/bin/bash
+    INTERVAL="${VIEW_INTERVAL:-10}"
+    log() { echo "$(date -u +%FT%TZ) $*"; }
+    R() { redis-cli -h "${REDIS_HOST:-redis}" --no-auth-warning -a "$REDIS_PASSWORD" "$@" 2>/dev/null; }
+    while true; do
+      if [ "$(R ping)" != "PONG" ]; then log "SUMMARY redis=DOWN_OR_LOADING"; sleep "$INTERVAL"; continue; fi
+      llen=$(R LLEN dr:log); first=$(R LINDEX dr:log 0); lastrec=$(R LINDEX dr:log -1)
+      firstseq=${first%%|*}; lastseq=${lastrec%%|*}; lastts=${lastrec#*|}
+      counter=$(R GET dr:last_seq)
+      missing=0; age=-1
+      if [[ "$lastseq" =~ ^[0-9]+$ ]]; then
+        missing=$(( lastseq - firstseq + 1 - llen ))       # >0 gaps, <0 duplicates
+        age=$(( ( $(date +%s%3N) - lastts ) / 1000 ))
+      fi
+      consistent=yes; [ "${counter:-0}" != "${lastseq:-0}" ] && consistent=NO
+      pers=$(R INFO persistence | tr -d '\r' | grep -E '^(loading|aof_enabled|aof_last_write_status|aof_last_bgrewrite_status|rdb_last_bgsave_status|rdb_last_save_time):' | tr '\n' ' ')
+      mem=$(R INFO memory | tr -d '\r' | grep '^used_memory_human:' | cut -d: -f2)
+      log "SUMMARY list_len=${llen:-0} first_seq=${firstseq:-0} last_seq=${lastseq:-0} missing=$missing last_seq_key=${counter:-0} key_matches_list=$consistent last_write_age_s=$age keys=$(R DBSIZE) used_memory=$mem"
+      log "PERSISTENCE $pers"
+      sleep "$INTERVAL"
+    done

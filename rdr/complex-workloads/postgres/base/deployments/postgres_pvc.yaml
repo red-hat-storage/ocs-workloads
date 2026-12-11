@@ -1,0 +1,16 @@
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: postgres-data
+  labels:
+    appname: postgres_app_1
+    workloadpattern: postgres_io_pvc
+spec:
+  accessModes:
+  - ReadWriteOnce
+  storageClassName: ocs-storagecluster-ceph-rbd
+  volumeMode: Filesystem
+  resources:
+    requests:
+      storage: 94Gi
