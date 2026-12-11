@@ -9,6 +9,9 @@ spec:
   serviceName: busybox-sfs-2
   replicas: 1
   revisionHistoryLimit: 5
+  persistentVolumeClaimRetentionPolicy:
+    whenDeleted: Delete
+    whenScaled: Retain
   selector:
     matchLabels:
       workload: busybox-sfs-2
