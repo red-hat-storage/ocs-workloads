@@ -1,0 +1,17 @@
+# Composite CNV (OpenShift Virtualization) component: all three VM provisioning
+# variants. Requires the OpenShift Virtualization operator (kubevirt.io and
+# cdi.kubevirt.io CRDs) and a `vm-secret-1` Secret holding the SSH public key.
+#
+# Resource names are unique per variant so all three can share one namespace:
+#   vm-pvc-workload-1 / vm-pvc-root-disk / vm-pvc-cirros-source
+#   vm-dvt-workload-1 / vm-dvt-root-disk (DataVolumeTemplate)
+#   vm-dv-workload-1  / vm-dv-root-disk  (DataVolume)
+#
+# The guest image (quay.io/ocsci/cirros-dd) is pinned by sha256 digest in each
+# variant's `url: docker://...@sha256:...` field. Kustomize `images:` cannot
+# rewrite CDI registry URLs, so the pin lives in the manifests; hack/verify_pins.sh
+# checks that digest for consistency across rdr/.
+resources:
+  - vm-pvc
+  - vm-dvt
+  - vm-dv

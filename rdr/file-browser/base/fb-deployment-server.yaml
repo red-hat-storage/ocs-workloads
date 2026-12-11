@@ -48,9 +48,6 @@ spec:
             claimName: filebrowser-pvc-1
             readOnly: false
   strategy:
-    type: RollingUpdate
-    rollingUpdate:
-      maxUnavailable: 25%
-      maxSurge: 25%
+    type: Recreate
   revisionHistoryLimit: 10
   progressDeadlineSeconds: 600

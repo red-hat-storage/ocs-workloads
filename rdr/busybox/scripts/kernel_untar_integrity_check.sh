@@ -1,3 +1,4 @@
+#!/bin/sh
 KERNEL_TAR_URL="https://cdn.kernel.org/pub/linux/kernel/v4.x/linux-4.14.280.tar.gz"
 KERNEL_VERSION=`echo $KERNEL_TAR_URL | cut -d '/' -f8 | sed 's/.tar.gz$//'`
 MOUNT=/mnt/test/
@@ -36,7 +37,7 @@ fi
 for ent in `ls -d "$KERNEL_VERSION"_[0-9]*`
 do
     if [ -d "$ent" ]; then
-        if [ "$KERNEL_DIRECTORY" != "$ent" ] && [ "$ent" != "$MOUNT/$KERNEL_DIRECTORY_original" ];
+        if [ "$KERNEL_DIRECTORY" != "$ent" ] && [ "$ent" != "$MOUNT/${KERNEL_DIRECTORY}_original" ];
         then
             arequal-checksum $ent>>$ent"_checksum"
             diff $MASTER_CHECKSUM_FILE $ent"_checksum"

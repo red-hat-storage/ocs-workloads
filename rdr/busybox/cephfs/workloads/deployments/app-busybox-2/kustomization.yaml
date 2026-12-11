@@ -19,5 +19,9 @@ patches:
         path: /spec/storageClassName
         value: ocs-storagecluster-cephfs
       - op: replace
+        path: /spec/resources/requests/storage
+        value: 95Gi
+      - op: replace
         path: /metadata/labels/appname
         value: busybox_app2_cephfs
+nameSuffix: -cephfs

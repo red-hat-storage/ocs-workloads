@@ -1,0 +1,223 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../../../busybox/base/deployments
+
+namePrefix: multi-pvc-cephfs-
+
+patches:
+  - patch: |-
+      $patch: delete
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: busybox-2
+  - patch: |-
+      $patch: delete
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: busybox-3
+  - patch: |-
+      $patch: delete
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: busybox-4
+  - patch: |-
+      $patch: delete
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: busybox-5
+  - patch: |-
+      $patch: delete
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: busybox-6
+  - patch: |-
+      $patch: delete
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: busybox-7
+  - patch: |-
+      $patch: delete
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: busybox-8
+  - patch: |-
+      $patch: delete
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: busybox-9
+  - patch: |-
+      $patch: delete
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: busybox-10
+  - patch: |-
+      $patch: delete
+      apiVersion: v1
+      kind: PersistentVolumeClaim
+      metadata:
+        name: busybox-pvc-4
+  - patch: |-
+      $patch: delete
+      apiVersion: v1
+      kind: PersistentVolumeClaim
+      metadata:
+        name: busybox-pvc-5
+  - patch: |-
+      $patch: delete
+      apiVersion: v1
+      kind: PersistentVolumeClaim
+      metadata:
+        name: busybox-pvc-6
+  - patch: |-
+      $patch: delete
+      apiVersion: v1
+      kind: PersistentVolumeClaim
+      metadata:
+        name: busybox-pvc-7
+  - patch: |-
+      $patch: delete
+      apiVersion: v1
+      kind: PersistentVolumeClaim
+      metadata:
+        name: busybox-pvc-8
+  - patch: |-
+      $patch: delete
+      apiVersion: v1
+      kind: PersistentVolumeClaim
+      metadata:
+        name: busybox-pvc-9
+  - patch: |-
+      $patch: delete
+      apiVersion: v1
+      kind: PersistentVolumeClaim
+      metadata:
+        name: busybox-pvc-10
+
+  # Patch PVC 1..3 to CephFS RWX
+  - target:
+      kind: PersistentVolumeClaim
+      name: busybox-pvc-1
+    patch: |-
+      - op: replace
+        path: /spec/accessModes/0
+        value: ReadWriteMany
+      - op: replace
+        path: /spec/storageClassName
+        value: ocs-storagecluster-cephfs
+  - target:
+      kind: PersistentVolumeClaim
+      name: busybox-pvc-2
+    patch: |-
+      - op: replace
+        path: /spec/accessModes/0
+        value: ReadWriteMany
+      - op: replace
+        path: /spec/storageClassName
+        value: ocs-storagecluster-cephfs
+      - op: replace
+        path: /spec/resources/requests/storage
+        value: 95Gi
+  - target:
+      kind: PersistentVolumeClaim
+      name: busybox-pvc-3
+    patch: |-
+      - op: replace
+        path: /spec/accessModes/0
+        value: ReadWriteMany
+      - op: replace
+        path: /spec/storageClassName
+        value: ocs-storagecluster-cephfs
+      - op: replace
+        path: /spec/resources/requests/storage
+        value: 96Gi
+
+  # Patch busybox-1 into multi-pvc writer
+  - target:
+      kind: Deployment
+      name: busybox-1
+    patch: |-
+      - op: replace
+        path: /spec/selector/matchLabels/workload
+        value: multi-pvc-cephfs-busybox-1
+      - op: replace
+        path: /spec/template/metadata/labels/workload
+        value: multi-pvc-cephfs-busybox-1
+      - op: replace
+        path: /spec/template/metadata/labels/appgroup
+        value: multi-pvc-cephfs-group
+      - op: replace
+        path: /spec/template/spec/volumes
+        value:
+          - name: vol1
+            persistentVolumeClaim:
+              claimName: multi-pvc-cephfs-busybox-pvc-1
+          - name: vol2
+            persistentVolumeClaim:
+              claimName: multi-pvc-cephfs-busybox-pvc-2
+          - name: vol3
+            persistentVolumeClaim:
+              claimName: multi-pvc-cephfs-busybox-pvc-3
+      - op: replace
+        path: /spec/template/spec/containers/0/volumeMounts
+        value:
+          - mountPath: /mnt/vol1
+            name: vol1
+          - mountPath: /mnt/vol2
+            name: vol2
+          - mountPath: /mnt/vol3
+            name: vol3
+      - op: replace
+        path: /spec/template/spec/containers/0/args
+        value:
+          - cp /mnt/simple_io.sh /mnt/vol1/simple_io.sh ;
+            cp /mnt/simple_io_integrity_check.sh /mnt/vol1/simple_io_integrity_check.sh ;
+            chmod +x /mnt/vol1/simple_io.sh /mnt/vol1/simple_io_integrity_check.sh ;
+            /mnt/vol1/simple_io.sh
+      - op: replace
+        path: /spec/template/spec/containers/0/env
+        value:
+          - name: MOUNTS
+            value: "/mnt/vol1 /mnt/vol2 /mnt/vol3"
+          - name: IO_SCRIPT
+            value: "/mnt/vol1/simple_io.sh"
+          - name: DATA_INTEGRITY_SCRIPT
+            value: "/mnt/vol1/simple_io_integrity_check.sh"
+          - name: WRITER_ID
+            valueFrom:
+              fieldRef:
+                fieldPath: metadata.name
+          - name: NODE_NAME
+            valueFrom:
+              fieldRef:
+                fieldPath: spec.nodeName
+      - op: replace
+        path: /spec/template/spec/initContainers/0/volumeMounts
+        value:
+          - mountPath: /mnt/vol1
+            name: vol1
+          - mountPath: /mnt/vol2
+            name: vol2
+          - mountPath: /mnt/vol3
+            name: vol3
+      - op: replace
+        path: /spec/template/spec/initContainers/0/env
+        value:
+          - name: CONTAINER_VALUE
+            value: "init"
+          - name: MOUNTS
+            value: "/mnt/vol1 /mnt/vol2 /mnt/vol3"
+          - name: NODE_NAME
+            valueFrom:
+              fieldRef:
+                fieldPath: spec.nodeName

@@ -1,0 +1,8 @@
+# With-CNV overlay: all core workloads plus the three OpenShift Virtualization
+# VM variants (vm-pvc, vm-dvt, vm-dv). Requires the OpenShift Virtualization
+# operator and a `vm-secret-1` Secret in the target namespace.
+#
+#   oc apply -k rdr/composite/overlays/with-cnv -n <namespace>
+resources:
+  - ../../base
+  - ../../cnv

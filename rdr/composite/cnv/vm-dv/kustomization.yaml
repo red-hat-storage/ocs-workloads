@@ -1,0 +1,16 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../../cnv-workload/vm-dv/vm-resources/vm-workload-1
+
+namePrefix: cnv-dv-
+
+patches:
+  - target:
+      kind: VirtualMachine
+      name: vm-dv-workload-1
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/volumes/0/persistentVolumeClaim/claimName
+        value: cnv-dv-root-disk-vm-dv

@@ -1,0 +1,6 @@
+# Core overlay: all non-CNV workloads. Use on clusters WITHOUT OpenShift
+# Virtualization (no kubevirt.io / cdi.kubevirt.io CRDs).
+#
+#   oc apply -k rdr/composite/overlays/core -n <namespace>
+resources:
+  - ../../base
